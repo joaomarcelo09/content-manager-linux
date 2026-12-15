@@ -4,7 +4,7 @@ use cm_domain::discovery::{
 };
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::{symlink, MetadataExt};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,6 +39,14 @@ impl Tree {
 impl Drop for Tree {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+struct RestorePermissions<'a>(&'a fs::File, fs::Permissions);
+
+impl Drop for RestorePermissions<'_> {
+    fn drop(&mut self) {
+        self.0.set_permissions(self.1.clone()).unwrap();
     }
 }
 
@@ -183,6 +191,42 @@ fn manual_and_manifest_validation_reject_incomplete_or_linked_content() {
     fs::remove_dir_all(&game).unwrap();
     symlink(other.join(GAME), &game).unwrap();
     assert_eq!(discover(&root).issues[0].error, Error::UnsafePath);
+}
+
+#[test]
+fn required_content_directories_need_read_and_search_access() {
+    let tree = Tree::new();
+    let roots = [tree.library("main"), tree.library("healthy")];
+    let game = roots[0].join(GAME);
+    let healthy = roots[1].join(GAME);
+
+    for name in ["content/cars", "content/tracks"] {
+        let path = game.join(name);
+        let marker = path.join("marker");
+        fs::write(&marker, b"").unwrap();
+        let directory = fs::File::open(&path).unwrap();
+        let original = directory.metadata().unwrap().permissions();
+        let _restore = RestorePermissions(&directory, original);
+
+        for mode in [0o000, 0o100, 0o400, 0o500, 0o700] {
+            let permissions = fs::Permissions::from_mode(mode);
+            directory.set_permissions(permissions).unwrap();
+            let accessible = fs::read_dir(&path).is_ok() && marker.metadata().is_ok();
+            let manual = Native.validate_manual(&game);
+            let result = Native.discover(&roots, &[]);
+            if accessible {
+                assert_eq!(manual, Ok(game.clone()), "{name} {mode:o}");
+                assert_eq!(result.candidates, [game.clone(), healthy.clone()]);
+                assert!(result.issues.is_empty());
+            } else {
+                assert_eq!(manual, Err(Error::Inaccessible), "{name} {mode:o}");
+                assert_eq!(result.candidates, std::slice::from_ref(&healthy));
+                assert_eq!(result.issues.len(), 1);
+                assert_eq!(result.issues[0].source, Source::Installation(0));
+                assert_eq!(result.issues[0].error, Error::Inaccessible);
+            }
+        }
+    }
 }
 
 #[test]

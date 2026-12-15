@@ -83,8 +83,10 @@ impl Directory {
     pub(super) fn validate(&self) -> Result<(), Error> {
         self.regular("acs.exe")?;
         let content = self.directory("content")?;
-        content.directory("cars")?;
-        content.directory("tracks")?;
+        for name in ["cars", "tracks"] {
+            let directory = content.directory(name)?;
+            File::open(descriptor(&directory.0).join(".")).map_err(io_error)?;
+        }
         Ok(())
     }
 
