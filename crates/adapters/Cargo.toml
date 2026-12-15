@@ -1,0 +1,8 @@
+[package]
+name = "cm-adapters"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+cm-domain = { path = "../domain" }
