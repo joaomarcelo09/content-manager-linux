@@ -1,3 +1,5 @@
+mod library;
+
 use cm_adapters::{ac, linux::Xdg, steam};
 use cm_domain::{status, Integration, LocationProvider};
 use serde::{Deserialize, Serialize};
@@ -68,7 +70,15 @@ fn get_status(request: Request<'_>) -> Result<StatusResponse, StatusError> {
 
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![get_status])
+        .manage(library::Library::new())
+        .invoke_handler(tauri::generate_handler![
+            get_status,
+            library::get_library,
+            library::get_index,
+            library::refresh_library,
+            library::cancel_scan,
+            library::get_preview
+        ])
         .run(tauri::generate_context!())
         .expect("could not start Content Manager Linux");
 }
@@ -136,7 +146,19 @@ mod tests {
         assert!(capability.get("remote").is_none());
         assert!(capability.get("webviews").is_none());
         assert_eq!(capability["windows"], json!(["main"]));
-        assert_eq!(capability["permissions"], json!(["allow-get-status"]));
+        assert_eq!(
+            capability["permissions"],
+            json!([
+                "allow-get-status",
+                "allow-get-library",
+                "allow-get-index",
+                "allow-refresh-library",
+                "allow-cancel-scan",
+                "allow-get-preview",
+                "core:event:allow-listen",
+                "core:event:allow-unlisten",
+            ])
+        );
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let security = &config["app"]["security"];

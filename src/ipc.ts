@@ -35,3 +35,77 @@ export async function getStatus(): Promise<Status> {
     throw failure(error);
   }
 }
+
+export type Summary = {
+  scan: number;
+  generation: number;
+  phase: "unconfigured" | "scanning" | "cached" | "ready" | "cancelled" | "failed";
+  steps: number;
+  available: boolean;
+  persisted: boolean;
+};
+
+export type Target =
+  { kind: "car" | "track"; row: number } | { kind: "skin" | "layout"; row: number; child: number };
+
+type Warning = { source: string; problem: string };
+type Entry<T> = { name: string; id: T; warnings: Warning[] };
+type Skin = Entry<{ car: string; folder: string }>;
+type Layout = Entry<{ track: string; kind: "Default" | { Named: string } }>;
+
+type Index = {
+  cars: (Entry<string> & { skins: Skin[] })[];
+  tracks: (Entry<string> & { layouts: Layout[] })[];
+  warnings: Warning[];
+};
+
+export type Choice = {
+  id: string;
+  name: string;
+  warnings: Warning[];
+  target: Target;
+  children?: Choice[];
+};
+
+export type Library = { cars: Choice[]; tracks: Choice[]; warnings: Warning[] };
+export type Snapshot = Summary & { index?: Library };
+
+function choices(index: Index): Library {
+  const cars = index.cars.map(({ skins, ...car }, row): Choice => ({
+    ...car,
+    target: { kind: "car", row },
+    children: skins.map(({ id, ...skin }, child) => ({
+      ...skin,
+      id: id.folder,
+      target: { kind: "skin", row, child },
+    })),
+  }));
+  const tracks = index.tracks.map(({ layouts, ...track }, row): Choice => ({
+    ...track,
+    target: { kind: "track", row },
+    children: layouts.map(({ id, ...layout }, child) => ({
+      ...layout,
+      id: id.kind === "Default" ? "Default" : "Named / " + id.kind.Named,
+      target: { kind: "layout", row, child },
+    })),
+  }));
+  return { cars, tracks, warnings: index.warnings };
+}
+
+export async function getLibrary(previous?: Snapshot): Promise<Snapshot> {
+  const summary = await invoke<Summary>("get_library", { version: 1 });
+  if (!summary.available) return summary;
+  if (previous?.generation === summary.generation && previous.index) {
+    return { ...summary, index: previous.index };
+  }
+  const index = await invoke<Index>("get_index", { version: 1, generation: summary.generation });
+  return { ...summary, index: choices(index) };
+}
+
+export function changeScan(scan: number, cancel: boolean) {
+  return invoke(cancel ? "cancel_scan" : "refresh_library", { version: 1, scan });
+}
+
+export function getPreview(generation: number, item: Target) {
+  return invoke<ArrayBuffer>("get_preview", { version: 1, generation, item });
+}

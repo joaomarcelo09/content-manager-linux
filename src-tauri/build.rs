@@ -1,4 +1,11 @@
 fn main() {
-    let manifest = tauri_build::AppManifest::new().commands(&["get_status"]);
+    let manifest = tauri_build::AppManifest::new().commands(&[
+        "get_status",
+        "get_library",
+        "get_index",
+        "refresh_library",
+        "cancel_scan",
+        "get_preview",
+    ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).unwrap();
 }

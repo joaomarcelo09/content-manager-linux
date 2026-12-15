@@ -1,16 +1,20 @@
 import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { listen } from "@tauri-apps/api/event";
 import App from "./App";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function renderApp() {
@@ -23,13 +27,16 @@ function renderApp() {
 
 it("announces path failure and preserves keyboard focus through retry", async () => {
   const user = userEvent.setup();
-  vi.mocked(invoke).mockRejectedValueOnce({ code: "locationsUnavailable" }).mockResolvedValueOnce({
-    appVersion: "0.1.0",
-    game: "notConfigured",
-    steam: "notConfigured",
-  });
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ phase: "unconfigured" })
+    .mockRejectedValueOnce({ code: "locationsUnavailable" })
+    .mockResolvedValueOnce({
+      appVersion: "0.1.0",
+      game: "notConfigured",
+      steam: "notConfigured",
+    });
   renderApp();
-  expect(screen.getByRole("status")).toHaveTextContent("Checking");
+  expect(screen.getByRole("status")).toHaveTextContent("Checking library");
   expect(await screen.findByRole("alert")).toHaveTextContent("XDG");
   expect(invoke).toHaveBeenCalledWith("get_status", { version: 1 });
   await user.tab();
@@ -40,12 +47,490 @@ it("announces path failure and preserves keyboard focus through retry", async ()
   expect(screen.getByRole("status")).toHaveTextContent("haven’t been checked");
   expect(screen.getByRole("button", { name: "Refresh" })).toHaveFocus();
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenCalledTimes(3);
 });
 
 it("rejects an empty response without showing integration claims", async () => {
-  vi.mocked(invoke).mockResolvedValueOnce({});
+  vi.mocked(invoke).mockResolvedValueOnce({ phase: "unconfigured" }).mockResolvedValueOnce({});
   renderApp();
   expect(await screen.findByRole("alert")).toHaveTextContent("valid status");
   expect(screen.queryByText("Resolved")).toBeNull();
+});
+
+function fixture() {
+  return {
+    cars: Array.from({ length: 1000 }, (_, row) => ({
+      id: "car-" + row,
+      name: row < 2 ? "Éclair" : "Sprint " + row,
+      warnings: row === 1 ? [{ source: "Metadata", problem: "Malformed" }] : [],
+      skins: [{ id: { car: "car-" + row, folder: "blue" }, name: "Bleu", warnings: [] }],
+    })),
+    tracks: ["North", "South"].map((id) => ({
+      id,
+      name: id,
+      warnings: [],
+      layouts: [
+        { id: { track: id, kind: "Default" }, name: "GP", warnings: [] },
+        { id: { track: id, kind: { Named: "short" } }, name: "短い", warnings: [] },
+      ],
+    })),
+    warnings: [],
+  };
+}
+
+function desktop() {
+  const summary = {
+    phase: "ready",
+    available: true,
+    generation: 1,
+    scan: 1,
+    steps: 10,
+    persisted: true,
+  };
+  const index = fixture();
+  const preview = vi.fn(async (): Promise<ArrayBuffer> => {
+    throw "missing";
+  });
+  let notify = () => {};
+  vi.mocked(listen).mockImplementation(async (_, handler) => {
+    notify = () => handler({ event: "library-changed", id: 0, payload: undefined as never });
+    return () => {};
+  });
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    switch (command) {
+      case "get_library":
+        return { ...summary };
+      case "get_index":
+        return structuredClone(index);
+      case "get_preview":
+        return preview();
+      case "cancel_scan":
+        summary.phase = "cancelled";
+        summary.available = false;
+        summary.generation++;
+        return;
+      case "refresh_library":
+        summary.scan++;
+        summary.generation++;
+        summary.phase = "ready";
+        return;
+      default:
+        throw new Error(command);
+    }
+  });
+  return { summary, index, preview, notify: () => notify() };
+}
+
+it("searches all four lists by keyboard and clears incompatible choices", async () => {
+  desktop();
+  const user = userEvent.setup();
+  renderApp();
+  const cars = await screen.findByRole("searchbox", { name: "Search cars" });
+  expect(within(screen.getByRole("group", { name: "Cars" })).getAllByRole("button")).toHaveLength(
+    7,
+  );
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Refresh library" })).toHaveFocus();
+  await user.tab();
+  expect(cars).toHaveFocus();
+  await user.keyboard("écl{ArrowDown}");
+  expect(screen.getByRole("button", { name: /car-0/ })).toHaveFocus();
+  await user.keyboard("{ArrowDown}");
+  const car = screen.getByRole("button", { name: /car-1/ });
+  expect(car).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(car).toHaveFocus();
+  expect(car).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByText(/Malformed/)).toBeVisible();
+  await user.tab();
+  const previous = screen.getByRole("button", { name: "Previous Cars" });
+  expect(previous).toHaveFocus();
+  await user.tab();
+  const next = screen.getByRole("button", { name: "Next Cars" });
+  expect(next).toHaveFocus();
+  await user.tab();
+  const skins = screen.getByRole("searchbox", { name: "Search skins" });
+  expect(skins).toHaveFocus();
+  await user.keyboard("bleu{Enter}");
+  const skin = screen.getByRole("button", { name: /Bleu/ });
+  expect(skin).toHaveFocus();
+  expect(skin).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("heading", { name: "Éclair · Bleu" })).toBeVisible();
+  await user.tab();
+  const tracks = screen.getByRole("searchbox", { name: "Search tracks" });
+  expect(tracks).toHaveFocus();
+  await user.keyboard("north{Enter}");
+  const north = screen.getByRole("button", { name: /North/ });
+  expect(north).toHaveFocus();
+  await user.tab();
+  const layouts = screen.getByRole("searchbox", { name: "Search layouts" });
+  expect(layouts).toHaveFocus();
+  await user.keyboard("短い{Enter}");
+  expect(screen.getByRole("button", { name: /短い/ })).toHaveFocus();
+  expect(screen.getByRole("heading", { name: "North · 短い" })).toBeVisible();
+  await user.tab({ shift: true });
+  expect(layouts).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(north).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(tracks).toHaveFocus();
+  expect(tracks).toHaveValue("north");
+  await user.keyboard("{Control>}a{/Control}south{Enter}");
+  const south = screen.getByRole("button", { name: /South/ });
+  expect(south).toHaveFocus();
+  expect(south).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("heading", { name: "South" })).toBeVisible();
+  expect(screen.getByRole("button", { name: /短い/ })).toHaveAttribute("aria-pressed", "false");
+  await user.tab({ shift: true });
+  expect(tracks).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(skin).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(skins).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(next).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(previous).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(car).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(cars).toHaveFocus();
+  await user.keyboard("{Control>}a{/Control}sprint 999{Enter}");
+  const replacement = screen.getByRole("button", { name: /car-999/ });
+  expect(replacement).toHaveFocus();
+  expect(replacement).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("heading", { name: "Sprint 999" })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Bleu/ })).toHaveAttribute("aria-pressed", "false");
+  expect(await screen.findAllByText("No preview")).not.toHaveLength(0);
+});
+
+it("invalidates removed selections on completion and ignores a late notification", async () => {
+  const service = desktop();
+  service.summary.phase = "cached";
+  const user = userEvent.setup();
+  renderApp();
+  await user.click(await screen.findByRole("button", { name: /car-0/ }));
+  await user.click(screen.getByRole("button", { name: /Bleu/ }));
+  service.index.cars.shift();
+  service.summary.phase = "ready";
+  service.summary.generation++;
+  act(service.notify);
+  expect(await screen.findByRole("alert")).toHaveTextContent("car-0 is no longer available");
+  expect(screen.getByRole("searchbox", { name: "Search cars" })).toHaveFocus();
+  act(service.notify);
+  await waitFor(() => expect(screen.queryByRole("searchbox", { name: "Search skins" })).toBeNull());
+  expect(screen.queryByText("car-0")).toBeNull();
+});
+
+it("cancels a provisional scan and retries into an empty library", async () => {
+  const service = desktop();
+  service.summary.phase = "scanning";
+  service.summary.available = false;
+  const user = userEvent.setup();
+  renderApp();
+  expect(await screen.findByRole("progressbar")).toBeVisible();
+  service.summary.phase = "cached";
+  service.summary.available = true;
+  service.summary.generation++;
+  await waitFor(() => expect(listen).toHaveBeenCalled());
+  act(service.notify);
+  expect(await screen.findByText(/Cached results/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Cancel scan" }));
+  expect(await screen.findByText("Scan cancelled.")).toBeVisible();
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(invoke).toHaveBeenCalledWith("cancel_scan", { version: 1, scan: 1 });
+  service.index.cars = [];
+  service.index.tracks = [];
+  service.summary.available = true;
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText(/Library empty/)).toBeVisible();
+  expect(screen.getByText(/No cars available/)).toBeVisible();
+});
+
+it("retries busy previews and shows invalid placeholders", async () => {
+  const { preview, index } = desktop();
+  index.cars.length = 1;
+  index.tracks.length = 0;
+  preview.mockRejectedValueOnce("busy").mockRejectedValueOnce("invalid");
+  renderApp();
+  expect(await screen.findByText("Invalid preview")).toBeVisible();
+  expect(preview).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenCalledWith("get_preview", {
+    version: 1,
+    generation: 1,
+    item: { kind: "car", row: 0 },
+  });
+});
+
+it("keeps failed scans actionable", async () => {
+  const { summary } = desktop();
+  summary.phase = "failed";
+  renderApp();
+  expect(await screen.findByText(/Scan failed/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Retry scan" })).toBeEnabled();
+});
+
+it("discards a late thumbnail after refresh replaces the row", async () => {
+  const { index, preview } = desktop();
+  index.cars.length = 1;
+  index.tracks.length = 0;
+  let finish!: (bytes: ArrayBuffer) => void;
+  preview.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const createObjectURL = vi.fn(() => "blob:late");
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = createObjectURL;
+    },
+  );
+  const user = userEvent.setup();
+  renderApp();
+  await screen.findByText("Loading");
+  index.cars[0].name = "Replacement";
+  index.cars[0].id = "replacement";
+  await user.click(screen.getByRole("button", { name: "Refresh library" }));
+  expect(await screen.findByText("Replacement")).toBeVisible();
+  await act(async () => {
+    finish(new ArrayBuffer(1));
+  });
+  expect(createObjectURL).not.toHaveBeenCalled();
+  expect(await screen.findByText("No preview")).toBeVisible();
+});
+
+it("moves across pages and announces missing search results", async () => {
+  desktop();
+  const user = userEvent.setup();
+  renderApp();
+  const search = await screen.findByRole("searchbox", { name: "Search cars" });
+  await user.click(search);
+  await user.keyboard("{ArrowDown}{End}");
+  expect(screen.getByRole("button", { name: /car-999/ })).toHaveFocus();
+  await user.keyboard("{Home}");
+  expect(screen.getByRole("button", { name: /car-0/ })).toHaveFocus();
+  await user.tab({ shift: true });
+  await user.keyboard("absent");
+  expect(screen.getByText(/No matches/)).toBeVisible();
+});
+
+function focusViewport() {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frames.set(++id, callback);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (frame: number) => frames.delete(frame));
+  vi.stubGlobal("innerWidth", 360);
+  vi.stubGlobal("innerHeight", 480);
+  const scrollBy = vi.fn();
+  const scrollIntoView = vi.fn();
+  vi.stubGlobal("scrollBy", scrollBy);
+  return {
+    scrollIntoView,
+    place(control: HTMLElement, top: number, height: number) {
+      control.style.outlineWidth = "3px";
+      control.style.outlineOffset = "3px";
+      control.getBoundingClientRect = () => new DOMRect(25, top, 300, height);
+      control.scrollIntoView = scrollIntoView;
+    },
+    layout() {
+      const pending = [...frames.values()];
+      frames.clear();
+      pending.forEach((callback) => callback(0));
+      expect(scrollBy).not.toHaveBeenCalled();
+    },
+    expectCentered(control: HTMLElement) {
+      expect(control).toHaveFocus();
+      expect(scrollIntoView.mock.contexts[0]).toBe(control);
+      expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({
+        block: "center",
+        inline: "nearest",
+        behavior: "instant",
+      });
+    },
+  };
+}
+
+it("centers keyboard focus only when the control or its outline is clipped", async () => {
+  desktop();
+  const viewport = focusViewport();
+  const user = userEvent.setup();
+  renderApp();
+  const search = await screen.findByRole("searchbox", { name: "Search cars" });
+  const refresh = screen.getByRole("button", { name: "Refresh library" });
+  viewport.place(refresh, 6, 60);
+  await user.tab();
+  expect(refresh).toHaveFocus();
+  viewport.layout();
+  expect(viewport.scrollIntoView).not.toHaveBeenCalled();
+
+  await user.tab();
+  expect(search).toHaveFocus();
+  viewport.place(search, 447, 46);
+  viewport.layout();
+  viewport.expectCentered(search);
+
+  viewport.scrollIntoView.mockClear();
+  viewport.place(refresh, 2, 80);
+  await user.tab({ shift: true });
+  expect(refresh).toHaveFocus();
+  viewport.layout();
+  viewport.expectCentered(refresh);
+});
+
+it("ignores pointer focus and cancels pending keyboard movement", async () => {
+  desktop();
+  const viewport = focusViewport();
+  const user = userEvent.setup();
+  renderApp();
+  const cars = await screen.findByRole("searchbox", { name: "Search cars" });
+  const tracks = screen.getByRole("searchbox", { name: "Search tracks" });
+  await user.tab();
+  await user.tab();
+  expect(cars).toHaveFocus();
+  viewport.place(cars, 450, 70);
+  viewport.place(tracks, 460, 70);
+  await user.click(tracks);
+  expect(tracks).toHaveFocus();
+  viewport.layout();
+  expect(viewport.scrollIntoView).not.toHaveBeenCalled();
+
+  await user.keyboard("{ArrowDown}");
+  const north = screen.getByRole("button", { name: /North/ });
+  expect(north).toHaveFocus();
+  viewport.place(north, 450, 90);
+  await user.keyboard("{ArrowDown}");
+  const south = screen.getByRole("button", { name: /South/ });
+  expect(south).toHaveFocus();
+  viewport.place(south, 180, 90);
+  viewport.layout();
+  expect(viewport.scrollIntoView).not.toHaveBeenCalled();
+});
+
+it("reveals enlarged results in a scrolling ancestor before the viewport", async () => {
+  desktop();
+  const viewport = focusViewport();
+  const user = userEvent.setup();
+  renderApp();
+  const cars = await screen.findByRole("searchbox", { name: "Search cars" });
+  await user.click(cars);
+  await user.keyboard("écl{Enter}");
+  const result = screen.getByRole("button", { name: /car-0/ });
+  expect(result).toHaveFocus();
+  const group = screen.getByRole("group", { name: "Cars" });
+  group.style.overflowY = "auto";
+  group.getBoundingClientRect = () => new DOMRect(10, 240, 340, 230);
+  Object.defineProperties(group, {
+    clientHeight: { value: 230 },
+    scrollHeight: { value: 700 },
+  });
+  viewport.place(result, 370, 140);
+  const scroll = vi.fn(() => viewport.place(result, 324, 140));
+  group.scrollBy = scroll;
+  viewport.layout();
+  expect(scroll).toHaveBeenCalledExactlyOnceWith({ left: 0, top: 46, behavior: "instant" });
+  expect(viewport.scrollIntoView).not.toHaveBeenCalled();
+});
+
+it("reveals restored keyboard focus when a refresh removes the focused skin", async () => {
+  const service = desktop();
+  service.summary.phase = "cached";
+  const viewport = focusViewport();
+  const user = userEvent.setup();
+  renderApp();
+  const cars = await screen.findByRole("searchbox", { name: "Search cars" });
+  await user.tab();
+  await user.tab();
+  expect(cars).toHaveFocus();
+  await user.keyboard("{Enter}{Tab}{Tab}{Tab}{Enter}");
+  expect(screen.getByRole("button", { name: /Bleu/ })).toHaveFocus();
+  viewport.layout();
+
+  viewport.place(cars, -30, 80);
+  service.index.cars.shift();
+  service.summary.phase = "ready";
+  service.summary.generation++;
+  act(service.notify);
+  expect(await screen.findByRole("alert")).toHaveTextContent("car-0 is no longer available");
+  expect(cars).toHaveFocus();
+  viewport.layout();
+  viewport.expectCentered(cars);
+});
+
+it.each([
+  ["missing", "No preview"],
+  ["invalid", "Invalid preview"],
+])("shows loading and %s labels in the result and selection", async (reason, label) => {
+  const { index, preview } = desktop();
+  index.cars.length = 1;
+  index.cars[0].skins = [];
+  index.tracks = [];
+  let finish!: (error: string) => void;
+  const pending = new Promise<ArrayBuffer>((_, reject) => {
+    finish = reject;
+  });
+  preview.mockReturnValue(pending);
+  const user = userEvent.setup();
+  renderApp();
+  await screen.findByRole("searchbox", { name: "Search cars" });
+  await user.tab();
+  await user.tab();
+  await user.keyboard("{Enter}");
+  const result = screen.getByRole("button", { name: /car-0/ });
+  expect(result).toHaveAccessibleName(/Loading/);
+  expect(screen.getAllByText("Loading")).toHaveLength(2);
+
+  await act(async () => finish(reason));
+  expect(result).toHaveAccessibleName(new RegExp(label));
+  const labels = await screen.findAllByText(label);
+  expect(labels).toHaveLength(2);
+  for (const message of labels) expect(message).toBeVisible();
+});
+
+it("keeps the selected row visible when the selection above it grows after Enter", async () => {
+  desktop();
+  const viewport = focusViewport();
+  const observed = new Set<Element>();
+  let resize!: () => void;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        resize = callback;
+      }
+      observe(element: Element) {
+        observed.add(element);
+      }
+      disconnect() {
+        observed.clear();
+      }
+    },
+  );
+  const user = userEvent.setup();
+  renderApp();
+  await screen.findByRole("searchbox", { name: "Search cars" });
+  await user.tab();
+  await user.tab();
+  await user.keyboard("{ArrowDown}");
+  const result = screen.getByRole("button", { name: /car-0/ });
+  expect(result).toHaveFocus();
+  viewport.place(result, 350, 100);
+  viewport.layout();
+  await user.keyboard("{Enter}");
+  expect(result).toHaveAttribute("aria-pressed", "true");
+  viewport.layout();
+  expect(viewport.scrollIntoView).not.toHaveBeenCalled();
+
+  const heading = screen.getByRole("heading", { name: "Éclair" });
+  expect(observed).toContain(heading.closest(".selection"));
+  viewport.place(result, 384, 100);
+  resize();
+  viewport.layout();
+  expect(result).toHaveFocus();
+  viewport.expectCentered(result);
 });
