@@ -11,18 +11,11 @@ does no discovery, installation checks, game file edits or launching.
 ## Local development
 
 Use stable Rust, Node 22.12+ with npm, and the Arch Linux Tauri 2 development prerequisites
-including a native toolchain, pkgconf, GTK 3 and WebKitGTK 4.1. From the workspace root,
-generate the two initial lockfiles once on a provisioned machine.
+including a native toolchain, pkgconf, GTK 3 and WebKitGTK 4.1. Use the committed
+lockfiles from the workspace root.
 
 ```sh
-npm install --package-lock-only --ignore-scripts
-cargo generate-lockfile
-```
-
-Keep `package-lock.json` and `Cargo.lock` at the root for review. With those in place run
-
-```sh
-npm ci
+npm ci --ignore-scripts
 npm run format:check
 npm run lint
 npm test
@@ -34,6 +27,45 @@ npm run build:desktop
 Tests run Vitest and the Rust workspace suites. The desktop build embeds the Vite
 distribution and skips packaging. Use `npm run desktop` for development with a loopback
 Vite server. A browser-only `npm run dev` has no native bridge and shows the retry state.
+
+## Pull request checks
+
+Use a disposable Ubuntu 24.04 runner with Node 24, npm, rustup and the Linux packages
+listed in `.github/workflows/ci.yml`. Run these commands in Bash from a clean checkout
+of the proposed changes. The temporary copy keeps build output and the intentional
+failure outside the checkout.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+git ls-files -z | tar -cf - --null -T - | tar -xf - -C "$work"
+cp --parents .github/workflows/ci.yml scripts/ci.sh scripts/test_ci.py "$work"
+(
+  cd "$work"
+  rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+  /usr/bin/python3 scripts/test_ci.py
+  bash scripts/ci.sh
+)
+```
+
+For a negative check, continue in the same shell. The second run must exit 1 with
+`Unverified fixtures directory` before installing dependencies.
+
+```bash
+(
+  cd "$work"
+  mkdir -p fixtures/invalid
+  printf 'synthetic test data\n' > fixtures/invalid/sample.txt
+  bash scripts/ci.sh
+)
+```
+
+The checks use temporary home, XDG and scratch directories. The practice example
+generates selections 0, 1 and 2 in memory under a virtual root. CI checks the fake
+adapter's simulation header, match and restoration. It rejects a shared `fixtures/`
+tree until a provenance check for those samples is added. The frontend build supplies
+the assets for the locked custom-protocol desktop build. Neither build starts the app.
 
 ## Offline smoke check
 

@@ -10,8 +10,8 @@
     "build:desktop": "tauri build --no-bundle",
     "format": "prettier --write . && cargo fmt --all",
     "format:check": "prettier --check . && cargo fmt --all -- --check",
-    "lint": "eslint src vite.config.ts && tsc --noEmit && cargo clippy --workspace --all-targets -- -D warnings",
-    "test": "vitest run && cargo test --workspace"
+    "lint": "eslint src vite.config.ts && tsc --noEmit && cargo clippy --locked --workspace --all-targets -- -D warnings",
+    "test": "vitest run && cargo test --locked --workspace"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.66.0",
