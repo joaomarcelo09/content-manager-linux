@@ -7,6 +7,8 @@ fn main() {
         "refresh_library",
         "cancel_scan",
         "get_preview",
+        "preview_diagnostics",
+        "export_diagnostics",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).unwrap();
 }

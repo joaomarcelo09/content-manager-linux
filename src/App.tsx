@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { SetupPanel } from "./SetupPanel";
 import { Pair } from "./Picker";
 import { useKeyboardFocus } from "./useKeyboardFocus";
@@ -267,6 +268,7 @@ export default function App() {
       </header>
       <main ref={main} className="wrap">
         <Library />
+        <DiagnosticsPanel />
       </main>
     </>
   );

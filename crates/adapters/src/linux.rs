@@ -1,3 +1,4 @@
+pub mod diagnostics;
 pub mod settings;
 
 use cm_domain::{LocationProvider, Locations, MissingHome};

@@ -1,3 +1,4 @@
+use crate::diagnostics::{Diagnostics, Event as Diagnostic, ScanCode, SetupCode};
 use crate::setup::{self, Setup};
 use cm_adapters::ac::{preview, scan};
 use cm_domain::content::ContentIndex;
@@ -20,7 +21,7 @@ pub(crate) enum Error {
     Invalid,
 }
 
-fn payload<T: DeserializeOwned>(body: &InvokeBody) -> Result<T, Error> {
+pub(crate) fn payload<T: DeserializeOwned>(body: &InvokeBody) -> Result<T, Error> {
     let InvokeBody::Json(value) = body else {
         return Err(Error::InvalidRequest);
     };
@@ -82,7 +83,7 @@ impl Item {
 
 #[derive(Clone, Copy, Serialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
-enum Phase {
+pub(crate) enum Phase {
     Unconfigured,
     Scanning,
     Cached,
@@ -201,6 +202,7 @@ struct Desktop {
 
 #[derive(Clone)]
 pub(crate) struct Library {
+    pub(crate) diagnostics: Diagnostics,
     desktop: Arc<Mutex<Desktop>>,
     session: Arc<Mutex<Session>>,
 }
@@ -208,6 +210,7 @@ pub(crate) struct Library {
 impl Library {
     pub(crate) fn new() -> Self {
         Self {
+            diagnostics: Diagnostics::default(),
             desktop: Arc::default(),
             session: Arc::new(Mutex::new(Session {
                 summary: Summary {
@@ -241,7 +244,15 @@ impl Library {
 
     fn sync(&self, desktop: &mut Desktop) -> Result<(), Error> {
         if !cfg!(feature = "synthetic-library") && desktop.setup.is_none() {
-            desktop.setup = Some(Setup::native()?);
+            let setup = Setup::native().inspect_err(|_| {
+                self.diagnostics.record(Diagnostic::Setup {
+                    code: SetupCode::Unavailable,
+                });
+            })?;
+            self.diagnostics.record(Diagnostic::Setup {
+                code: setup.diagnostic_code(),
+            });
+            desktop.setup = Some(setup);
         }
         let Some(setup) = &mut desktop.setup else {
             if desktop.installation.is_none() {
@@ -273,11 +284,20 @@ impl Library {
         Ok(())
     }
 
-    fn configure(&self, request: setup::Request) -> Result<(), Error> {
+    pub(crate) fn setup_request(&self, body: &InvokeBody) -> Result<setup::Request, Error> {
+        payload(body).inspect_err(|_| self.diagnostics.record(Diagnostic::Unknown))
+    }
+
+    fn configure(&self, request: setup::Request) -> Result<SetupCode, Error> {
         let mut desktop = self.desktop.lock().map_err(|_| Error::Unavailable)?;
         let setup = desktop.setup.as_mut().ok_or(Error::Unavailable)?;
         setup.apply(request)?;
-        self.sync(&mut desktop)
+        self.sync(&mut desktop)?;
+        desktop
+            .setup
+            .as_ref()
+            .map(Setup::diagnostic_code)
+            .ok_or(Error::Unavailable)
     }
 
     fn start(&self, app: AppHandle, expected: Option<u32>) -> Result<Report, Error> {
@@ -312,11 +332,12 @@ impl Library {
                 state.summary.scan += 1;
                 state.summary.steps = 0;
                 state.summary.phase = Phase::Scanning;
+                let diagnostics = self.diagnostics.clone();
                 let session = self.session.clone();
                 let content = installation.content.clone();
                 let scan = state.summary.scan;
                 tauri::async_runtime::spawn_blocking(move || {
-                    monitor(app, operation, session, content, scan)
+                    monitor(app, operation, session, content, scan, diagnostics)
                 });
                 desktop.started = true;
             }
@@ -343,12 +364,34 @@ impl Library {
     }
 }
 
+pub(crate) fn scan_event(
+    phase: Phase,
+    index: Option<&ContentIndex>,
+    persisted: bool,
+) -> Diagnostic {
+    let code = match phase {
+        Phase::Cached => ScanCode::Cached,
+        Phase::Ready => ScanCode::Ready,
+        Phase::Cancelled => ScanCode::Cancelled,
+        Phase::Failed => ScanCode::Failed,
+        _ => return Diagnostic::Unknown,
+    };
+    Diagnostic::Scan {
+        code,
+        cars: index.map_or(0, |data| data.cars.len()),
+        tracks: index.map_or(0, |data| data.tracks.len()),
+        warnings: index.map_or(0, |data| data.warnings.len()),
+        persisted,
+    }
+}
+
 fn monitor(
     app: AppHandle,
     operation: scan::Operation,
     session: Arc<Mutex<Session>>,
     content: PathBuf,
     scan: u32,
+    diagnostics: Diagnostics,
 ) {
     use scan::{Event, Outcome};
     use std::sync::mpsc::RecvTimeoutError;
@@ -382,6 +425,7 @@ fn monitor(
                 continue;
             }
         };
+        let diagnostic = scan_event(phase, index.as_deref(), persisted);
         let snapshot = index.map(|index| Snapshot {
             previews: preview::Previews::new(&content, index.clone()).ok(),
             index,
@@ -395,6 +439,7 @@ fn monitor(
         state.update(operation.id, phase, snapshot);
         state.summary.persisted = persisted;
         drop(state);
+        diagnostics.record(diagnostic);
         let _ = app.emit_to("main", "library-changed", LIBRARY_CHANGED);
         if phase != Phase::Cached {
             return;
@@ -420,11 +465,12 @@ pub(crate) async fn update_setup(
     request: Request<'_>,
     library: State<'_, Library>,
 ) -> Result<(), Error> {
-    let input = payload::<setup::Request>(request.body())?;
+    let input = library.setup_request(request.body())?;
     let service = library.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || service.configure(input))
+    let result = tauri::async_runtime::spawn_blocking(move || service.configure(input))
         .await
-        .map_err(|_| Error::Unavailable)?
+        .unwrap_or(Err(Error::Unavailable));
+    library.diagnostics.setup_result(result)
 }
 
 #[tauri::command]

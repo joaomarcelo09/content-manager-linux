@@ -1,3 +1,4 @@
+mod diagnostics;
 mod library;
 mod setup;
 
@@ -70,8 +71,27 @@ async fn get_status(
     request: Request<'_>,
     library: tauri::State<'_, library::Library>,
 ) -> Result<StatusResponse, StatusError> {
-    let mut status = read_status(request.body(), &Xdg)?;
-    let service = library.inner().clone();
+    use diagnostics::{Event, StatusCode};
+    let result = status_for(request.body(), library.inner()).await;
+    let event = match &result {
+        Ok(_) => Event::Status {
+            code: StatusCode::Available,
+        },
+        Err(StatusError::LocationsUnavailable) => Event::Status {
+            code: StatusCode::LocationsUnavailable,
+        },
+        Err(StatusError::InvalidRequest) => Event::Unknown,
+    };
+    library.diagnostics.record(event);
+    result
+}
+
+async fn status_for(
+    body: &InvokeBody,
+    library: &library::Library,
+) -> Result<StatusResponse, StatusError> {
+    let mut status = read_status(body, &Xdg)?;
+    let service = library.clone();
     let (steam, game) = tauri::async_runtime::spawn_blocking(move || service.integrations())
         .await
         .map_err(|_| StatusError::LocationsUnavailable)?
@@ -95,6 +115,8 @@ pub fn run() {
             library::get_index,
             library::refresh_library,
             library::cancel_scan,
+            diagnostics::preview_diagnostics,
+            diagnostics::export_diagnostics,
             library::get_preview
         ])
         .run(tauri::generate_context!())
@@ -174,6 +196,8 @@ mod tests {
                 "allow-refresh-library",
                 "allow-cancel-scan",
                 "allow-get-preview",
+                "allow-preview-diagnostics",
+                "allow-export-diagnostics",
                 "core:event:allow-listen",
                 "core:event:allow-unlisten",
             ])

@@ -1,3 +1,4 @@
+use crate::diagnostics::SetupCode;
 use crate::library::Error;
 use cm_adapters::linux::{settings, Xdg};
 use cm_adapters::steam::{native_roots, Confirmation, Inspection, Native};
@@ -232,6 +233,19 @@ impl Setup {
         self.review = None;
         self.approval = None;
         self.view.readiness = Readiness::default();
+    }
+
+    pub(crate) fn diagnostic_code(&self) -> SetupCode {
+        if self.view.notice.is_some() || self.view.incomplete {
+            return SetupCode::NeedsAttention;
+        }
+        if self.view.readiness.confirmed {
+            return SetupCode::Confirmed;
+        }
+        if self.selected.is_some() {
+            return SetupCode::Selected;
+        }
+        SetupCode::Unconfigured
     }
 
     pub(crate) fn associated(&self) -> bool {

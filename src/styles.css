@@ -511,3 +511,32 @@ header {
 .destination {
   color: #ffb49c;
 }
+
+.diagnostics {
+  overflow-wrap: anywhere;
+}
+
+.diagnostics button {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.diagnostics textarea {
+  display: block;
+  width: 100%;
+  height: clamp(7rem, 36vh, 22rem);
+  resize: vertical;
+  margin-block: 1rem;
+  padding: 0.75rem;
+  background: #101115;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font: 0.9375rem/1.5 monospace;
+  overflow-wrap: anywhere;
+}
+
+.diagnostics textarea:focus-visible {
+  outline: 3px solid white;
+  outline-offset: 4px;
+}
