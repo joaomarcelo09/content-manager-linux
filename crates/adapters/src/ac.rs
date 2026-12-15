@@ -1,5 +1,7 @@
+mod cache;
 mod files;
 mod metadata;
+pub mod scan;
 
 use cm_domain::content::{
     Car, CarId, ContentIndex, ContentIndexer, Layout, LayoutId, LayoutKind, Problem, Skin, SkinId,
@@ -19,6 +21,7 @@ impl AssettoCorsa for Unconfigured {
 }
 
 pub struct ContentRoot {
+    root: Directory,
     cars: Directory,
     tracks: Directory,
 }
@@ -29,22 +32,40 @@ impl ContentRoot {
         Ok(Self {
             cars: root.directory("cars")?,
             tracks: root.directory("tracks")?,
+            root,
         })
+    }
+
+    fn identity(&self) -> Result<[(u64, u64); 3], Problem> {
+        Ok([
+            self.root.identity()?,
+            self.cars.identity()?,
+            self.tracks.identity()?,
+        ])
+    }
+
+    fn traverse(&self, step: &mut dyn FnMut() -> bool) -> (ContentIndex, bool) {
+        let mut warnings = Vec::new();
+        let (cars, cars_ok) = self.cars.children(Source::Cars, &mut warnings, step, car);
+        let (tracks, tracks_ok) = self
+            .tracks
+            .children(Source::Tracks, &mut warnings, step, track);
+        let index = ContentIndex {
+            cars,
+            tracks,
+            warnings,
+        };
+        (index, cars_ok && tracks_ok)
     }
 }
 
 impl ContentIndexer for ContentRoot {
     fn index(&self) -> ContentIndex {
-        let mut warnings = Vec::new();
-        ContentIndex {
-            cars: self.cars.children(Source::Cars, &mut warnings, car),
-            tracks: self.tracks.children(Source::Tracks, &mut warnings, track),
-            warnings,
-        }
+        self.traverse(&mut || true).0
     }
 }
 
-fn car(folder: String, dir: Directory) -> Car {
+fn car(folder: String, dir: Directory, step: &mut dyn FnMut() -> bool) -> Car {
     let mut warnings = Vec::new();
     let metadata = dir
         .directory("ui")
@@ -52,9 +73,12 @@ fn car(folder: String, dir: Directory) -> Car {
     let name = display(metadata, &folder, &mut warnings);
     let id = CarId(folder);
     let skins = match dir.directory("skins") {
-        Ok(root) => root.children(Source::Skins, &mut warnings, |folder, dir| {
-            skin(&id, folder, dir)
-        }),
+        Ok(root) => {
+            root.children(Source::Skins, &mut warnings, step, |folder, dir, _| {
+                skin(&id, folder, dir)
+            })
+            .0
+        }
         Err(Problem::Missing) => Vec::new(),
         Err(problem) => {
             warnings.push(Warning {
@@ -101,16 +125,17 @@ fn layout(track: &TrackId, kind: LayoutKind, metadata: Result<String, Problem>) 
     }
 }
 
-fn track(folder: String, dir: Directory) -> Track {
+fn track(folder: String, dir: Directory, step: &mut dyn FnMut() -> bool) -> Track {
     let id = TrackId(folder);
     let mut warnings = Vec::new();
     let mut layouts = Vec::new();
     let metadata = match dir.directory("ui") {
         Ok(ui) => {
-            layouts = ui.children(Source::Layouts, &mut warnings, |folder, dir| {
+            let (named, _) = ui.children(Source::Layouts, &mut warnings, step, |folder, dir, _| {
                 let metadata = read(&dir, "ui_track.json", "name");
                 layout(&id, LayoutKind::Named(folder), metadata)
             });
+            layouts = named;
             read(&ui, "ui_track.json", "name")
         }
         Err(problem) => Err(problem),

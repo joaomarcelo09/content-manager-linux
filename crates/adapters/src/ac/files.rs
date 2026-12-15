@@ -1,4 +1,5 @@
 use cm_domain::content::{Problem, Source, Warning};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -20,6 +21,23 @@ pub(super) struct Directory(File);
 
 impl Directory {
     pub(super) fn root(path: &Path) -> Result<Self, Problem> {
+        Self::walk(path, false)
+    }
+
+    pub(super) fn cache(path: &Path) -> Result<Self, Problem> {
+        Self::walk(path, true)
+    }
+
+    pub(super) fn path(&self) -> PathBuf {
+        descriptor(&self.0)
+    }
+
+    pub(super) fn identity(&self) -> Result<(u64, u64), Problem> {
+        let metadata = self.0.metadata().map_err(io_error)?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+
+    fn walk(path: &Path, create: bool) -> Result<Self, Problem> {
         if !path.is_absolute() || path.parent().is_none() {
             return Err(Problem::UnsafePath);
         }
@@ -31,7 +49,18 @@ impl Directory {
             let Component::Normal(name) = component else {
                 return Err(Problem::UnsafePath);
             };
-            directory = directory.directory(name.to_str().ok_or(Problem::UnsafePath)?)?;
+            let name = name.to_str().ok_or(Problem::UnsafePath)?;
+            directory = match directory.directory(name) {
+                Err(Problem::Missing) if create => {
+                    match fs::create_dir(directory.path().join(name)) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(error) => return Err(io_error(error)),
+                    }
+                    directory.directory(name)?
+                }
+                result => result?,
+            };
         }
         Ok(directory)
     }
@@ -73,10 +102,9 @@ impl Directory {
 
     fn child(
         &self,
-        entry: io::Result<fs::DirEntry>,
+        entry: fs::DirEntry,
         source: &Source,
     ) -> Result<Option<(String, Self)>, Problem> {
-        let entry = entry.map_err(io_error)?;
         if *source == Source::Layouts && entry.file_name() == "ui_track.json" {
             return Ok(None);
         }
@@ -95,8 +123,12 @@ impl Directory {
         &self,
         source: Source,
         warnings: &mut Vec<Warning>,
-        mut visit: impl FnMut(String, Self) -> T,
-    ) -> Vec<T> {
+        step: &mut dyn FnMut() -> bool,
+        mut visit: impl FnMut(String, Self, &mut dyn FnMut() -> bool) -> T,
+    ) -> (Vec<T>, bool) {
+        if !step() {
+            return (Vec::new(), false);
+        }
         let entries = match fs::read_dir(descriptor(&self.0)) {
             Ok(entries) => entries,
             Err(_) => {
@@ -104,15 +136,35 @@ impl Directory {
                     source,
                     problem: Problem::Inaccessible,
                 });
-                return Vec::new();
+                return (Vec::new(), false);
             }
         };
-        let mut entries: Vec<_> = entries.collect();
-        entries.sort_by_key(|entry| entry.as_ref().ok().map(fs::DirEntry::file_name));
-        let mut items = Vec::new();
+        let mut ordered = BTreeMap::new();
+        let mut complete = true;
         for entry in entries {
+            if !step() {
+                return (Vec::new(), false);
+            }
+            match entry {
+                Ok(entry) => {
+                    ordered.insert(entry.file_name(), entry);
+                }
+                Err(_) => {
+                    complete = false;
+                    warnings.push(Warning {
+                        source: source.clone(),
+                        problem: Problem::Inaccessible,
+                    });
+                }
+            }
+        }
+        let mut items = Vec::new();
+        for entry in ordered.into_values() {
+            if !step() {
+                return (items, false);
+            }
             match self.child(entry, &source) {
-                Ok(Some((name, directory))) => items.push(visit(name, directory)),
+                Ok(Some((name, directory))) => items.push(visit(name, directory, step)),
                 Ok(None) => {}
                 Err(problem) => warnings.push(Warning {
                     source: source.clone(),
@@ -120,6 +172,6 @@ impl Directory {
                 }),
             }
         }
-        items
+        (items, complete)
     }
 }

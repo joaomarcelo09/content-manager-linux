@@ -298,11 +298,15 @@ dependencies = [
  "cm-domain",
  "libc",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
 name = "cm-domain"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "combine"
