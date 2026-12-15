@@ -6,3 +6,7 @@ publish.workspace = true
 
 [dependencies]
 cm-domain = { path = "../domain" }
+
+[[example]]
+name = "practice"
+test = true
