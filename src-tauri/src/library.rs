@@ -92,6 +92,14 @@ enum Phase {
 }
 
 #[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryChanged {
+    version: u8,
+}
+
+const LIBRARY_CHANGED: LibraryChanged = LibraryChanged { version: 1 };
+
+#[derive(Clone, Copy, Serialize)]
 pub(crate) struct Summary {
     phase: Phase,
     scan: u32,
@@ -267,7 +275,7 @@ fn monitor(
                     }
                     state.summary.steps = progress.steps;
                     drop(state);
-                    let _ = app.emit_to("main", "library-changed", ());
+                    let _ = app.emit_to("main", "library-changed", LIBRARY_CHANGED);
                 }
                 continue;
             }
@@ -285,7 +293,7 @@ fn monitor(
         state.update(operation.id, phase, snapshot);
         state.summary.persisted = persisted;
         drop(state);
-        let _ = app.emit_to("main", "library-changed", ());
+        let _ = app.emit_to("main", "library-changed", LIBRARY_CHANGED);
         if phase != Phase::Cached {
             return;
         }
@@ -377,6 +385,11 @@ mod tests {
     use cm_domain::content::{Car, CarId, Skin, SkinId};
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn library_changed_serializes_only_the_version() {
+        assert_eq!(json!(LIBRARY_CHANGED), json!({ "version": 1 }));
+    }
 
     struct Fixture(PathBuf);
 

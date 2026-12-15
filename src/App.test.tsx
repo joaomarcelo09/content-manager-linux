@@ -91,9 +91,9 @@ function desktop() {
   const preview = vi.fn(async (): Promise<ArrayBuffer> => {
     throw "missing";
   });
-  let notify = () => {};
+  let emit: (payload: unknown) => void = () => {};
   vi.mocked(listen).mockImplementation(async (_, handler) => {
-    notify = () => handler({ event: "library-changed", id: 0, payload: undefined as never });
+    emit = (payload) => handler({ event: "library-changed", id: 0, payload: payload as never });
     return () => {};
   });
   vi.mocked(invoke).mockImplementation(async (command) => {
@@ -118,7 +118,13 @@ function desktop() {
         throw new Error(command);
     }
   });
-  return { summary, index, preview, notify: () => notify() };
+  return {
+    summary,
+    index,
+    preview,
+    emit: (payload: unknown) => emit(payload),
+    notify: () => emit({ version: 1 }),
+  };
 }
 
 it("searches all four lists by keyboard and clears incompatible choices", async () => {
@@ -202,6 +208,25 @@ it("searches all four lists by keyboard and clears incompatible choices", async 
   expect(screen.getByRole("heading", { name: "Sprint 999" })).toBeVisible();
   expect(screen.getByRole("button", { name: /Bleu/ })).toHaveAttribute("aria-pressed", "false");
   expect(await screen.findAllByText("No preview")).not.toHaveLength(0);
+});
+
+it("refetches the library only for supported scan notifications", async () => {
+  const service = desktop();
+  service.summary.phase = "scanning";
+  service.summary.available = false;
+  renderApp();
+  await waitFor(() => expect(listen).toHaveBeenCalled());
+  vi.mocked(invoke).mockClear();
+  act(() => {
+    for (const payload of [undefined, null, {}, [], 1, { version: "1" }, { version: 2 }]) {
+      service.emit(payload);
+    }
+  });
+  expect(invoke).not.toHaveBeenCalled();
+  service.summary.phase = "cancelled";
+  act(service.notify);
+  expect(invoke).toHaveBeenCalledWith("get_library", { version: 1 });
+  expect(await screen.findByText("Scan cancelled.")).toBeVisible();
 });
 
 it("invalidates removed selections on completion and ignores a late notification", async () => {

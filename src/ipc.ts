@@ -69,6 +69,17 @@ export type Choice = {
 
 export type Library = { cars: Choice[]; tracks: Choice[]; warnings: Warning[] };
 export type Snapshot = Summary & { index?: Library };
+export type LibraryChanged = { version: 1 };
+
+export function isLibraryChanged(payload: unknown): payload is LibraryChanged {
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    !Array.isArray(payload) &&
+    "version" in payload &&
+    payload.version === 1
+  );
+}
 
 function choices(index: Index): Library {
   const cars = index.cars.map(({ skins, ...car }, row): Choice => ({

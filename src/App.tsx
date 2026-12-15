@@ -8,6 +8,7 @@ import {
   getLibrary,
   type Snapshot,
   getStatus,
+  isLibraryChanged,
   type Status,
   type StatusFailure,
 } from "./ipc";
@@ -112,8 +113,8 @@ function Library() {
   useEffect(() => {
     if (!busy) return;
     let live = true;
-    const stop = listen("library-changed", () => {
-      if (live) void refetch({ cancelRefetch: false });
+    const stop = listen("library-changed", ({ payload }) => {
+      if (live && isLibraryChanged(payload)) void refetch({ cancelRefetch: false });
     }).catch(() => undefined);
     return () => {
       live = false;
