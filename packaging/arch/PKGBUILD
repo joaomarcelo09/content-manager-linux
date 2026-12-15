@@ -1,0 +1,29 @@
+pkgname=cm-internal
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Local content browser for internal evaluation'
+arch=('x86_64')
+depends=('glibc' 'gcc-libs' 'gtk3' 'webkit2gtk-4.1' 'libsoup3' 'hicolor-icon-theme')
+makedepends=('nodejs>=22.12' 'npm' 'rust' 'pkgconf' 'python' 'desktop-file-utils')
+options=('!strip' '!debug' '!lto')
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/project"
+  export CARGO_NET_OFFLINE=true
+  export CARGO_TARGET_DIR="$PWD/target"
+  export RUSTFLAGS="--remap-path-prefix=$PWD=/build/cm-internal --remap-path-prefix=$CARGO_HOME=/build/cargo"
+  npm ci --offline --ignore-scripts --include=dev --no-audit --no-fund
+  npm run build
+  python "$startdir/check.py" frontend
+  cargo build --frozen --locked --offline --release -p content-manager-linux \
+    --bin content-manager-linux --features custom-protocol
+}
+
+package() {
+  install -Dm755 "$startdir/project/target/release/content-manager-linux" "$pkgdir/usr/bin/cm-internal"
+  install -Dm644 "$startdir/cm-internal.desktop" "$pkgdir/usr/share/applications/cm-internal.desktop"
+  install -Dm644 "$startdir/project/src-tauri/icons/icon.png" \
+    "$pkgdir/usr/share/icons/hicolor/128x128/apps/cm-internal.png"
+}
