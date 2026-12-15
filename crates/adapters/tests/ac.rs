@@ -257,3 +257,6 @@ fn inaccessible_metadata_does_not_hide_siblings() {
 
 #[path = "ac/scan.rs"]
 mod scan;
+
+#[path = "ac/preview.rs"]
+mod preview;

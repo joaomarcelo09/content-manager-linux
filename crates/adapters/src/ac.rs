@@ -1,6 +1,7 @@
 mod cache;
 mod files;
 mod metadata;
+pub mod preview;
 pub mod scan;
 
 use cm_domain::content::{
