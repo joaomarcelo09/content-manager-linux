@@ -1,0 +1,18 @@
+[package]
+name = "content-manager-linux"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+cm-domain = { path = "../crates/domain" }
+cm-adapters = { path = "../crates/adapters" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = "2"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

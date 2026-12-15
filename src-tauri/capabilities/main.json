@@ -1,0 +1,7 @@
+{
+  "identifier": "main",
+  "description": "Read local application status from the main window.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-get-status"]
+}
