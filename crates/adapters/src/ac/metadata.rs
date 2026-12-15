@@ -3,7 +3,7 @@ use cm_domain::content::{Problem, Source, Warning};
 use serde_json::Value;
 use std::io::Read;
 
-const MAX_BYTES: u64 = 2 * 1024 * 1024;
+pub(super) const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 
 fn check_depth(bytes: &[u8]) -> Result<(), Problem> {

@@ -171,3 +171,39 @@ directory identities. Open handles pin the game, prefix, Documents and
 configuration directories against inode reuse. Discard stale confirmations.
 This is a read-only readiness check. It neither performs writes nor guarantees
 that paths will stay unchanged after inspection.
+
+## Synthetic backend indexing probe
+
+Use one `cm_adapters::ac::scan::Scanner::new(content, &locations)` per active
+installation, passing the absolute content directory and the app locations from
+`linux::Xdg`. One worker handles one scan and retains only the newest pending
+request. `startup()` offers a provisional `Event::Cached` before revalidation.
+`rescan()` skips cache reads. Each returns an `Operation` with an opaque process-wide
+ID and separate bounded progress and event receivers. Consume only the current
+ID. Progress counts traversal checkpoints, including enumeration, at most once
+per 100 ms across restarts. `cancel(id)` requests cancellation. `Event::Finished`
+acknowledges cancellation, supersession, failure or completion. `completed()`
+returns the last successful scan. Cache writes use a temporary file and rename.
+An unsafe or unavailable cache or an index over 8 MiB leaves persistence disabled
+for that scan. Keep the scanner alive across refreshes. Dropping it joins its worker.
+
+For external verification on a provisioned Linux host, run from the repository
+root with dependencies already available offline. Use a temporary fixture root.
+
+```bash
+cargo test --offline --locked -p cm-adapters
+probe=$(cargo test --offline --locked --release -p cm-adapters --test ac --no-run --message-format=json |
+  python3 -c 'import json,sys; print(next(m["executable"] for m in map(json.loads,sys.stdin) if m.get("executable") and m["target"]["name"]=="ac"))')
+/usr/bin/time -v "$probe" --exact scan::synthetic_scale_probe --nocapture
+```
+
+The release test generates 500 cars with skins and 500 tracks with default
+and named layouts, including one malformed skin. Record the first `scan_us`
+(cold traversal), the first five `cache_ready_us` values (submission to cached
+index), and `cancel_ack_us` (request to terminal receipt), all in microseconds.
+The final warm load follows corruption and rebuild. Record maximum resident
+set size in KiB for the entire test process, including fixture construction
+and source comparisons. Record CPU, RAM, storage, OS and revision alongside
+the results. These are backend timings in one process. G03 still needs five
+release process starts through interactive GUI search on documented hardware
+after JGT-9/10, with all samples, median under 3 s and maximum reported.

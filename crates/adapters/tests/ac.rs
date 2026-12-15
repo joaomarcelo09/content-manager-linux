@@ -254,3 +254,6 @@ fn inaccessible_metadata_does_not_hide_siblings() {
         assert_eq!(cars[0].warnings, warning(Problem::Inaccessible));
     }
 }
+
+#[path = "ac/scan.rs"]
+mod scan;
