@@ -41,6 +41,7 @@ pub(super) fn accessible(directory: &Directory, writable: bool) -> Result<(), Di
 pub(super) struct Resolver<'a> {
     pub prefix: &'a Path,
     pub external: &'a [PathBuf],
+    pub pending: &'a mut Option<PathBuf>,
     pub hops: usize,
 }
 
@@ -64,6 +65,10 @@ impl Resolver<'_> {
     ) -> Result<Location, Error> {
         let mut remaining = path;
         if path.is_absolute() {
+            if self.root(path).is_err() && check_root(path).is_ok() {
+                *self.pending = Some(path.to_owned());
+                return Err(Error::OutsideApprovedRoots);
+            }
             let root = self.root(path)?;
             current = Location {
                 path: root.to_owned(),

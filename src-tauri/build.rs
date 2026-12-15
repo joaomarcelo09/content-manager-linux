@@ -2,6 +2,7 @@ fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
         "get_status",
         "get_library",
+        "update_setup",
         "get_index",
         "refresh_library",
         "cancel_scan",

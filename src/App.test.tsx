@@ -44,7 +44,7 @@ it("announces path failure and preserves keyboard focus through retry", async ()
   await user.keyboard("{Enter}");
   expect(await screen.findByText("v0.1.0")).toBeVisible();
   expect(screen.getAllByText("Not configured")).toHaveLength(2);
-  expect(screen.getByRole("status")).toHaveTextContent("haven’t been checked");
+  expect(screen.getByRole("status")).toHaveTextContent("No installation selected");
   expect(screen.getByRole("button", { name: "Refresh" })).toHaveFocus();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(invoke).toHaveBeenCalledTimes(3);
@@ -74,7 +74,7 @@ function fixture() {
         { id: { track: id, kind: { Named: "short" } }, name: "短い", warnings: [] },
       ],
     })),
-    warnings: [],
+    warnings: [] as { source: string; problem: string }[],
   };
 }
 
@@ -247,6 +247,22 @@ it("invalidates removed selections on completion and ignores a late notification
   expect(screen.queryByText("car-0")).toBeNull();
 });
 
+it.each([
+  { cars: 3, tracks: 1, warnings: 1, counts: "3 cars · 1 track", summary: "1 library warning" },
+  { cars: 1, tracks: 2, warnings: 2, counts: "1 car · 2 tracks", summary: "2 library warnings" },
+])("shows $counts and $summary", async ({ cars, tracks, warnings, counts, summary }) => {
+  const { index } = desktop();
+  index.cars.length = cars;
+  index.tracks.length = tracks;
+  index.warnings = Array.from({ length: warnings }, () => ({
+    source: "Metadata",
+    problem: "Malformed",
+  }));
+  renderApp();
+  expect(await screen.findByText(counts)).toBeVisible();
+  expect(screen.getByText(summary)).toBeVisible();
+});
+
 it("cancels a provisional scan and retries into an empty library", async () => {
   const service = desktop();
   service.summary.phase = "scanning";
@@ -269,6 +285,8 @@ it("cancels a provisional scan and retries into an empty library", async () => {
   service.summary.available = true;
   await user.keyboard("{Enter}");
   expect(await screen.findByText(/Library empty/)).toBeVisible();
+  expect(screen.getByText("0 cars · 0 tracks")).toBeVisible();
+  expect(screen.queryByText(/library warning/i)).toBeNull();
   expect(screen.getByText(/No cars available/)).toBeVisible();
 });
 
@@ -558,4 +576,165 @@ it("keeps the selected row visible when the selection above it grows after Enter
   viewport.layout();
   expect(result).toHaveFocus();
   viewport.expectCentered(result);
+});
+
+function onboarding() {
+  return {
+    revision: "first",
+    epoch: 0,
+    selected: null,
+    candidates: [] as string[],
+    libraries: [] as string[],
+    saved: false,
+    incomplete: false,
+    notice: null,
+    readiness: {
+      prefixVersion: null,
+      guidance: null,
+      documents: null,
+      destination: null,
+      pendingRoot: null,
+      confirmed: false,
+    },
+  };
+}
+
+it("submits manual validation only on Enter and reports invalid installations", async () => {
+  const setup = onboarding();
+  let notice = "";
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "get_status") {
+      return { appVersion: "1", steam: "notConfigured", game: "notConfigured" };
+    }
+    if (command === "update_setup") {
+      notice = "Invalid installation";
+      return;
+    }
+    return { phase: "unconfigured", setup: { ...setup, notice } };
+  });
+  const user = userEvent.setup();
+  renderApp();
+  await screen.findByText("No verified installations found.");
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Discover again" })).toHaveFocus();
+  await user.tab();
+  await user.tab();
+  expect(screen.getByRole("textbox")).toHaveFocus();
+  await user.keyboard("/fixture/missing");
+  expect(invoke).not.toHaveBeenCalledWith("update_setup", expect.anything());
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText("Invalid installation")).toBeVisible();
+  expect(invoke).toHaveBeenCalledWith("update_setup", {
+    version: 1,
+    revision: "first",
+    action: { kind: "manual", path: "/fixture/missing" },
+  });
+});
+
+it("requires separate keyboard actions to inspect and confirm the resolved destination", async () => {
+  const base = onboarding();
+  const destination = "/external/Assetto Corsa";
+  let step = 0;
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "update_setup") {
+      step++;
+      return;
+    }
+    return {
+      phase: "ready",
+      setup: {
+        ...base,
+        revision: String(step),
+        selected: "/game",
+        saved: true,
+        readiness: {
+          ...base.readiness,
+          pendingRoot: step ? null : "/external",
+          documents: step ? "/external" : null,
+          destination: step ? destination : null,
+          confirmed: step === 2,
+        },
+      },
+    };
+  });
+  const user = userEvent.setup();
+  renderApp();
+  const inspect = await screen.findByRole("button", { name: "Allow inspection" });
+  expect(screen.queryByText(destination)).toBeNull();
+  inspect.focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText(destination)).toBeVisible();
+  expect(invoke).toHaveBeenCalledWith("update_setup", {
+    version: 1,
+    revision: "0",
+    action: { kind: "inspect" },
+  });
+  const confirm = screen.getByRole("button", { name: "Confirm destination" });
+  confirm.focus();
+  await user.keyboard(" ");
+  expect(await screen.findByText(/Destination confirmed/)).toBeVisible();
+  expect(invoke).toHaveBeenCalledWith("update_setup", {
+    version: 1,
+    revision: "1",
+    action: { kind: "confirm" },
+  });
+});
+
+it("drops selections and a late index response on a switch with identical item IDs", async () => {
+  const user = userEvent.setup();
+  const service = desktop();
+  const base = onboarding();
+  let epoch = 1;
+  let generation = 1;
+  let release!: (value: unknown) => void;
+  const delayed = new Promise((resolve) => {
+    release = resolve;
+  });
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "get_library") {
+      return {
+        ...service.summary,
+        generation,
+        phase: epoch === 1 ? "scanning" : "ready",
+        setup: {
+          ...base,
+          candidates: ["/one", "/two"],
+          selected: epoch === 1 ? "/one" : "/two",
+          epoch,
+          saved: true,
+        },
+      };
+    }
+    if (command === "get_index") {
+      if (generation === 2) return delayed;
+      const index = fixture();
+      index.cars[0].name = epoch === 1 ? "Original" : "Replacement";
+      return index;
+    }
+    if (command === "update_setup") {
+      epoch = 2;
+      generation = 3;
+      return;
+    }
+    throw "missing";
+  });
+  renderApp();
+  await user.click(await screen.findByRole("button", { name: /car-0/ }));
+  await user.click(screen.getByText("Switch installation"));
+  generation = 2;
+  act(() => service.notify());
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_index", { version: 1, generation }));
+  await user.click(screen.getByRole("button", { name: "Select /two" }));
+  expect(await screen.findByText("Replacement")).toBeVisible();
+  expect(screen.getByRole("button", { name: /car-0/ })).toHaveAttribute("aria-pressed", "false");
+  await act(async () => {
+    release(fixture());
+    await delayed;
+  });
+  expect(screen.getByText("Replacement")).toBeVisible();
+  expect(invoke).toHaveBeenCalledWith("update_setup", {
+    version: 1,
+    revision: "first",
+    action: { kind: "select", index: 1 },
+  });
 });

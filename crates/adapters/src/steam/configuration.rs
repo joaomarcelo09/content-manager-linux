@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 pub struct Inspection {
     pub browsable_installation: Option<PathBuf>,
     pub compatibility: Compatibility,
+    pub pending_root: Option<PathBuf>,
     pub prefix_version: Option<String>,
     destination: Result<Confirmation, Error>,
 }
@@ -58,6 +59,7 @@ impl Native {
         let mut result = Inspection {
             browsable_installation: None,
             compatibility: Compatibility::Unknown,
+            pending_root: None,
             prefix_version: None,
             destination: Err(Error::Unassociated),
         };
@@ -71,7 +73,14 @@ impl Native {
             result.prefix_version = prefix_version(&data);
             let prefix = data.directory("pfx").map_err(missing_prefix)?;
             let path = approved_library.join("steamapps/compatdata/244210/pfx");
-            inspect(installation, game, prefix, path, approved_destinations)
+            inspect(
+                installation,
+                game,
+                prefix,
+                path,
+                approved_destinations,
+                &mut result.pending_root,
+            )
         });
         result
     }
@@ -95,6 +104,7 @@ fn inspect(
     prefix: Directory,
     path: PathBuf,
     external: &[PathBuf],
+    pending: &mut Option<PathBuf>,
 ) -> Result<Confirmation, Error> {
     accessible(&prefix, false)?;
     let drive = prefix.directory("drive_c").map_err(missing_prefix)?;
@@ -104,6 +114,7 @@ fn inspect(
     let mut resolver = Resolver {
         prefix: &path,
         external,
+        pending,
         hops: 0,
     };
     let documents = resolver

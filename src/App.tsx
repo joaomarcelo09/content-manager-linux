@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { SetupPanel } from "./SetupPanel";
 import { Pair } from "./Picker";
 import { useKeyboardFocus } from "./useKeyboardFocus";
 import {
   changeScan,
+  updateSetup,
+  type SetupAction,
   getLibrary,
   type Snapshot,
   getStatus,
@@ -19,7 +22,7 @@ const messages: Record<StatusFailure["code"], string> = {
   unavailable: "The desktop service did not return a valid status. Retry or reopen the app.",
 };
 
-const integration = { notConfigured: "Not configured" };
+const integration = { notConfigured: "Not configured", selected: "Selected" };
 
 function Details({ status }: { status: Status }) {
   return (
@@ -42,7 +45,7 @@ function Details({ status }: { status: Status }) {
           <dd>{integration[status.game]}</dd>
         </div>
       </dl>
-      <p>Steam and game installations haven’t been checked. Game files remain untouched.</p>
+      <p>No installation selected. Game files remain untouched.</p>
     </>
   );
 }
@@ -95,8 +98,13 @@ function scanning(data?: Snapshot) {
   return data?.phase === "scanning" || data?.phase === "cached";
 }
 
+function countLabel(count: number, label: string) {
+  return `${count} ${label}${count === 1 ? "" : "s"}`;
+}
+
 function Library() {
   const client = useQueryClient();
+  const restoring = useRef(false);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const { data, error, refetch, isFetching } = useQuery({
@@ -105,13 +113,13 @@ function Library() {
     retry: (count, reason) => String(reason) === "stale" && count < 2,
     retryDelay: 50,
     networkMode: "always",
-    refetchInterval: (query) => (scanning(query.state.data) ? 750 : false),
-    refetchOnWindowFocus: false,
+    refetchInterval: (query) => (!pending && scanning(query.state.data) ? 750 : false),
+    refetchOnWindowFocus: (query) => !pending && !!query.state.data?.setup,
   });
   const busy = scanning(data);
 
   useEffect(() => {
-    if (!busy) return;
+    if (!busy || pending) return;
     let live = true;
     const stop = listen("library-changed", ({ payload }) => {
       if (live && isLibraryChanged(payload)) void refetch({ cancelRefetch: false });
@@ -120,14 +128,28 @@ function Library() {
       live = false;
       void stop.then((unlisten) => unlisten?.());
     };
-  }, [busy, refetch]);
+  }, [busy, pending, refetch]);
 
-  async function act() {
+  useLayoutEffect(() => {
+    if (!restoring.current || pending) return;
+    restoring.current = false;
+    if (document.activeElement === document.body) {
+      document.getElementById("installation")?.focus({ preventScroll: true });
+    }
+  }, [pending, data]);
+
+  async function act(action?: SetupAction) {
     if (!data || pending) return;
     setPending(true);
     setFailed(false);
     try {
-      await changeScan(data.scan, busy);
+      if (action && data.setup) {
+        restoring.current = true;
+        await client.cancelQueries({ queryKey: ["library"] });
+        await updateSetup(data.setup.revision, action);
+      } else {
+        await changeScan(data.scan, busy);
+      }
     } catch (reason) {
       setFailed(reason !== "stale");
     } finally {
@@ -139,7 +161,9 @@ function Library() {
   if (error) {
     return (
       <section>
-        <p role="alert">Library unavailable. Check the desktop service and retry.</p>
+        <p role="alert">
+          Library unavailable. Check the desktop service and absolute HOME or XDG paths, then retry.
+        </p>
         <button aria-disabled={isFetching} onClick={() => !isFetching && void refetch()}>
           Retry library
         </button>
@@ -147,6 +171,12 @@ function Library() {
     );
   }
   if (!data) return <p role="status">Checking library…</p>;
+  const panel = (
+    <>
+      {data.setup && <SetupPanel setup={data.setup} pending={pending} act={act} />}
+      {failed && <p role="alert">Could not complete the request. Try again.</p>}
+    </>
+  );
   if (data.phase === "unconfigured") {
     return (
       <>
@@ -155,6 +185,7 @@ function Library() {
           <h1>Assetto Corsa</h1>
           <p>Library unavailable until a game installation is configured.</p>
         </div>
+        {panel}
         <StatusPanel />
       </>
     );
@@ -182,25 +213,27 @@ function Library() {
         {phase === "cached" && "Cached results · Checking for changes… "}
         {phase === "scanning" && "Scanning library… "}
         {busy && data.steps + " steps"}
-        {phase === "ready" && index && `${index.cars.length} cars · ${index.tracks.length} tracks`}
+        {phase === "ready" &&
+          index &&
+          `${countLabel(index.cars.length, "car")} · ${countLabel(index.tracks.length, "track")}`}
         {phase === "ready" && !data.persisted && " · Cache unavailable"}
         {phase === "cancelled" && "Scan cancelled."}
         {phase === "failed" && "Scan failed. Check access to the installation and retry."}
         {!busy && phase !== "ready" && index && " Showing the last completed scan."}
       </div>
-      {failed && <p role="alert">Could not change the scan. Try again.</p>}
+      {panel}
       {index && (
         <>
           {index.warnings.length > 0 && (
             <details className="warning">
-              <summary>{index.warnings.length} library warnings</summary>
+              <summary>{countLabel(index.warnings.length, "library warning")}</summary>
               <p>{index.warnings.map((w) => w.source + " · " + w.problem).join(", ")}</p>
             </details>
           )}
           {!index.cars.length && !index.tracks.length && (
             <p>Library empty. Refresh after adding local content.</p>
           )}
-          <div className="grid">
+          <div className="grid" key={data.setup?.epoch}>
             <Pair
               number="01"
               label="Cars"

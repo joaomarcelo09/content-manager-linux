@@ -1,3 +1,5 @@
+pub mod settings;
+
 use cm_domain::{LocationProvider, Locations, MissingHome};
 use std::path::PathBuf;
 

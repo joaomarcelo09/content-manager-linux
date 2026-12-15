@@ -2,7 +2,49 @@
 
 Use a disposable checkout with the desktop build prerequisites and npm dependencies already installed. Run `python3 scripts/library_fixture.py large` from the repository root. The generator creates a fresh ignored `target/jgt9` and refuses to overwrite an existing fixture. Use a fresh checkout or move that directory aside between variants. Keep the same directory throughout warm measurements.
 
-Run `npm run desktop -- --features synthetic-library` for interactive development. The opt-in Rust feature uses only the fixed build workspace fixture and a separate cache at `target/jgt9/cache/content-manager-linux`. It exercises the actual scanner, IPC, preview workers and UI. Do not distribute this build. Ordinary builds have no configured installation and show local status. No renderer setup or path override exists.
+Run `npm run desktop -- --features synthetic-library` for interactive development. The opt-in Rust feature uses only the fixed build workspace fixture and a separate cache at `target/jgt9/cache/content-manager-linux`. It exercises the actual scanner, IPC, preview workers and UI. Do not distribute this build. Use the default build below for onboarding.
+
+## Default desktop onboarding
+
+Build the default executable with `npm run build:desktop` in the disposable checkout. Generate the large synthetic fixture as above. Use a disposable offline graphical session, with its display and runtime directory available. In a fresh Bash subshell from the repository root, run the following commands. Keep this subshell and sandbox for all subsequent steps. Exit the app between invocations.
+
+```bash
+sandbox=$(mktemp -d) || exit 1
+export HOME="$sandbox/home"
+export XDG_CONFIG_HOME="$sandbox/config" XDG_CACHE_HOME="$sandbox/cache"
+export XDG_DATA_HOME="$sandbox/data" XDG_STATE_HOME="$sandbox/state"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"
+a="$HOME/.local/share/Steam"
+b="$XDG_DATA_HOME/Steam"
+game=steamapps/common/Racing
+users=steamapps/compatdata/244210/pfx/drive_c/users
+settings="$XDG_CONFIG_HOME/content-manager-linux/installation.json"
+desktop="$PWD/target/release/content-manager-linux"
+make_library() {
+  mkdir -p "$1/$game"
+  cp -R target/jgt9/content "$1/$game/"
+  printf synthetic > "$1/$game/acs.exe"
+  printf '"AppState" { "appid" "244210" "installdir" "Racing" }' > "$1/steamapps/appmanifest_244210.acf"
+  printf '"libraryfolders" {}' > "$1/steamapps/libraryfolders.vdf"
+}
+"$desktop"
+```
+
+1. Expect zero installations. Use Tab and Enter to submit a missing absolute path. Check the validation notice and absence of settings. Exit. Run `make_library "$a"` then `"$desktop"`. Verify automatic selection, missing prefix guidance, unknown compatibility and usable keyboard browsing. Validate `$a/$game` via Switch installation using its expanded path. Exit and restart. Check the same selection and the isolated cache.
+2. Exit, run the following block and expect two choices with no automatic selection. Select Racing under the home Steam root. Check that the version appears as a hint. Review the exact external folder, allow inspection and verify the resolved directory before confirming. Confirm with Space. Verify that browsing stays read-only.
+
+```bash
+make_library "$b"
+mv "$settings" "$sandbox/first-selection"
+mkdir -p "$a/$users/tester" "$sandbox/docs/Assetto Corsa" "$sandbox/other/Assetto Corsa"
+printf 'fixture-1' > "$a/steamapps/compatdata/244210/version"
+ln -s "$sandbox/docs" "$a/$users/tester/Documents"
+"$desktop" &
+```
+
+3. In the same shell, move `"$sandbox/docs/Assetto Corsa"` to `"$sandbox/old"` and recreate the original directory. Refresh library and expect a new confirmation. Repeat the replacement before clicking Confirm destination and check that the stale review fails. Run `ln -sfn "$sandbox/other" "$a/$users/tester/Documents"` and Discover again. Require fresh inspection and confirmation. Create `"$a/$users/second/Documents"` with `mkdir -p` and check the ambiguity guidance. No configuration files should appear.
+4. Use the keyboard and visual checks below, tabbing through setup before Cars. Select a car, skin, track and layout. Switch to the data Steam root with identical IDs during a scan. Verify cleared choices, searches, previews and readiness. Create `"$b/$game/content/cars/added"` with `mkdir`, refresh and find added. Cancel and retry. Exit. Repeat the warm measurements below with the default executable, unchanged B and cache at `$XDG_CACHE_HOME/content-manager-linux`.
+5. Exit and move `"$b/$game"` to `"$sandbox/removed"`. Restart and verify the old library is unavailable until explicit selection. Exit and write `printf '{' > "$settings"`. Restart, verify the recovery notice and select A. Restart and verify consent was not restored. Discard the disposable sandbox after exit.
 
 ## Keyboard and visual checks
 

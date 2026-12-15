@@ -1,6 +1,6 @@
+use crate::setup::{self, Setup};
 use cm_adapters::ac::{preview, scan};
 use cm_domain::content::ContentIndex;
-#[cfg(any(test, feature = "synthetic-library"))]
 use cm_domain::Locations;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::path::PathBuf;
@@ -121,6 +121,10 @@ struct Session {
 }
 
 impl Session {
+    fn accepts(&self, scan: u32, id: scan::OperationId) -> bool {
+        self.summary.scan == scan && self.active == Some(id)
+    }
+
     fn snapshot(&self, generation: u32) -> Result<Arc<Snapshot>, Error> {
         if self.summary.generation != generation {
             return Err(Error::Stale);
@@ -175,21 +179,36 @@ fn synthetic_installation(root: &std::path::Path) -> Result<Installation, Error>
     open(root.join("content"), &locations)
 }
 
-#[cfg(any(test, feature = "synthetic-library"))]
 fn open(content: PathBuf, locations: &Locations) -> Result<Installation, Error> {
     let scanner = scan::Scanner::new(content.clone(), locations).map_err(|_| Error::Unavailable)?;
     Ok(Installation { content, scanner })
 }
 
+#[derive(Serialize)]
+pub(crate) struct Report {
+    #[serde(flatten)]
+    summary: Summary,
+    setup: Option<setup::View>,
+}
+
+#[derive(Default)]
+struct Desktop {
+    setup: Option<Setup>,
+    installation: Option<Installation>,
+    epoch: u32,
+    started: bool,
+}
+
+#[derive(Clone)]
 pub(crate) struct Library {
-    installation: Result<Option<Installation>, Error>,
+    desktop: Arc<Mutex<Desktop>>,
     session: Arc<Mutex<Session>>,
 }
 
 impl Library {
     pub(crate) fn new() -> Self {
         Self {
-            installation: installation(),
+            desktop: Arc::default(),
             session: Arc::new(Mutex::new(Session {
                 summary: Summary {
                     phase: Phase::Unconfigured,
@@ -212,33 +231,115 @@ impl Library {
             .snapshot(generation)
     }
 
-    fn configured(&self) -> Result<Option<&Installation>, Error> {
-        self.installation
-            .as_ref()
-            .map(Option::as_ref)
-            .map_err(|_| Error::Unavailable)
+    pub(crate) fn integrations(&self) -> Result<(bool, bool), Error> {
+        let desktop = self.desktop.lock().map_err(|_| Error::Unavailable)?;
+        Ok((
+            desktop.setup.as_ref().is_some_and(Setup::associated),
+            desktop.installation.is_some(),
+        ))
     }
 
-    fn start(&self, app: AppHandle, expected: Option<u32>) -> Result<Summary, Error> {
+    fn sync(&self, desktop: &mut Desktop) -> Result<(), Error> {
+        if !cfg!(feature = "synthetic-library") && desktop.setup.is_none() {
+            desktop.setup = Some(Setup::native()?);
+        }
+        let Some(setup) = &mut desktop.setup else {
+            if desktop.installation.is_none() {
+                desktop.installation = installation()?;
+            }
+            return Ok(());
+        };
+        setup.revalidate();
+        if desktop.epoch == setup.view.epoch {
+            return Ok(());
+        }
+        {
+            let mut state = self.session.lock().map_err(|_| Error::Unavailable)?;
+            state.active = None;
+            state.snapshot = None;
+            state.summary.scan += 1;
+            state.summary.generation += 1;
+            state.summary.available = false;
+            state.summary.persisted = false;
+            state.summary.steps = 0;
+            state.summary.phase = Phase::Unconfigured;
+        }
+        desktop.installation = None;
+        desktop.started = false;
+        if let Some(content) = setup.content() {
+            desktop.installation = Some(open(content, &setup.locations)?);
+        }
+        desktop.epoch = setup.view.epoch;
+        Ok(())
+    }
+
+    fn configure(&self, request: setup::Request) -> Result<(), Error> {
+        let mut desktop = self.desktop.lock().map_err(|_| Error::Unavailable)?;
+        let setup = desktop.setup.as_mut().ok_or(Error::Unavailable)?;
+        setup.apply(request)?;
+        self.sync(&mut desktop)
+    }
+
+    fn start(&self, app: AppHandle, expected: Option<u32>) -> Result<Report, Error> {
+        let mut desktop = self.desktop.lock().map_err(|_| Error::Unavailable)?;
+        self.sync(&mut desktop)?;
+        if let Some(scan) = expected {
+            let state = self.session.lock().map_err(|_| Error::Unavailable)?;
+            if state.summary.scan != scan {
+                return Err(Error::Stale);
+            }
+            if state.active.is_some() {
+                return Err(Error::Busy);
+            }
+            drop(state);
+            if let Some(setup) = &mut desktop.setup {
+                setup.refresh();
+            }
+            self.sync(&mut desktop)?;
+        } else if let Some(setup) = &mut desktop.setup {
+            setup.check_approval();
+        }
         let mut state = self.session.lock().map_err(|_| Error::Unavailable)?;
-        let Some(installation) = self.configured()? else {
-            return expected.map_or(Ok(state.summary), |_| Err(Error::Unavailable));
-        };
-        let operation = match expected {
-            None if state.summary.scan != 0 => return Ok(state.summary),
-            None => installation.scanner.startup(),
-            Some(scan) if scan != state.summary.scan => return Err(Error::Stale),
-            Some(_) if state.active.is_some() => return Err(Error::Busy),
-            Some(_) => installation.scanner.rescan(),
-        };
-        state.active = Some(operation.id);
-        state.summary.scan += 1;
-        state.summary.steps = 0;
-        state.summary.phase = Phase::Scanning;
-        let session = self.session.clone();
-        let content = installation.content.clone();
-        tauri::async_runtime::spawn_blocking(move || monitor(app, operation, session, content));
-        Ok(state.summary)
+        let setup = desktop.setup.as_ref().map(|setup| setup.view.clone());
+        if let Some(installation) = &desktop.installation {
+            if !desktop.started || expected.is_some() {
+                let operation = if desktop.started {
+                    installation.scanner.rescan()
+                } else {
+                    installation.scanner.startup()
+                };
+                state.active = Some(operation.id);
+                state.summary.scan += 1;
+                state.summary.steps = 0;
+                state.summary.phase = Phase::Scanning;
+                let session = self.session.clone();
+                let content = installation.content.clone();
+                let scan = state.summary.scan;
+                tauri::async_runtime::spawn_blocking(move || {
+                    monitor(app, operation, session, content, scan)
+                });
+                desktop.started = true;
+            }
+        }
+        Ok(Report {
+            summary: state.summary,
+            setup,
+        })
+    }
+
+    fn cancel(&self, scan: u32) -> Result<(), Error> {
+        let desktop = self.desktop.lock().map_err(|_| Error::Unavailable)?;
+        let installation = desktop.installation.as_ref().ok_or(Error::Unavailable)?;
+        let state = self.session.lock().map_err(|_| Error::Unavailable)?;
+        if state.summary.scan != scan {
+            return Err(Error::Stale);
+        }
+        let active = state.active.ok_or(Error::Stale)?;
+        installation
+            .scanner
+            .cancel(active)
+            .then_some(())
+            .ok_or(Error::Stale)
     }
 }
 
@@ -247,6 +348,7 @@ fn monitor(
     operation: scan::Operation,
     session: Arc<Mutex<Session>>,
     content: PathBuf,
+    scan: u32,
 ) {
     use scan::{Event, Outcome};
     use std::sync::mpsc::RecvTimeoutError;
@@ -270,7 +372,7 @@ fn monitor(
                     let Ok(mut state) = session.lock() else {
                         return;
                     };
-                    if state.active != Some(progress.id) {
+                    if !state.accepts(scan, progress.id) {
                         return;
                     }
                     state.summary.steps = progress.steps;
@@ -287,7 +389,7 @@ fn monitor(
         let Ok(mut state) = session.lock() else {
             return;
         };
-        if state.active != Some(operation.id) {
+        if !state.accepts(scan, operation.id) {
             return;
         }
         state.update(operation.id, phase, snapshot);
@@ -301,39 +403,53 @@ fn monitor(
 }
 
 #[tauri::command]
-pub(crate) fn get_library(
+pub(crate) async fn get_library(
     request: Request<'_>,
     app: AppHandle,
     library: State<'_, Library>,
-) -> Result<Summary, Error> {
+) -> Result<Report, Error> {
     payload::<super::StatusRequest>(request.body())?;
-    library.start(app, None)
+    let service = library.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.start(app, None))
+        .await
+        .map_err(|_| Error::Unavailable)?
 }
 
 #[tauri::command]
-pub(crate) fn refresh_library(
+pub(crate) async fn update_setup(
+    request: Request<'_>,
+    library: State<'_, Library>,
+) -> Result<(), Error> {
+    let input = payload::<setup::Request>(request.body())?;
+    let service = library.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.configure(input))
+        .await
+        .map_err(|_| Error::Unavailable)?
+}
+
+#[tauri::command]
+pub(crate) async fn refresh_library(
     request: Request<'_>,
     app: AppHandle,
     library: State<'_, Library>,
-) -> Result<Summary, Error> {
+) -> Result<Report, Error> {
     let input = payload::<ScanRequest>(request.body())?;
-    library.start(app, Some(input.scan))
+    let service = library.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.start(app, Some(input.scan)))
+        .await
+        .map_err(|_| Error::Unavailable)?
 }
 
 #[tauri::command]
-pub(crate) fn cancel_scan(request: Request<'_>, library: State<'_, Library>) -> Result<(), Error> {
+pub(crate) async fn cancel_scan(
+    request: Request<'_>,
+    library: State<'_, Library>,
+) -> Result<(), Error> {
     let input = payload::<ScanRequest>(request.body())?;
-    let installation = library.configured()?.ok_or(Error::Unavailable)?;
-    let state = library.session.lock().map_err(|_| Error::Unavailable)?;
-    if state.summary.scan != input.scan {
-        return Err(Error::Stale);
-    }
-    let active = state.active.ok_or(Error::Stale)?;
-    installation
-        .scanner
-        .cancel(active)
-        .then_some(())
-        .ok_or(Error::Stale)
+    let service = library.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.cancel(input.scan))
+        .await
+        .map_err(|_| Error::Unavailable)?
 }
 
 #[tauri::command]
@@ -513,6 +629,92 @@ mod tests {
     }
 
     #[test]
+    fn setup_only_accepts_versioned_actions_and_manual_paths() {
+        let request = |action| {
+            InvokeBody::Json(json!({
+                "version": 1, "revision": "review", "action": action
+            }))
+        };
+        for action in [
+            json!({"kind":"select","index":-1}),
+            json!({"kind":"library","path":"/tmp"}),
+            json!({"kind":"inspect","path":"/tmp"}),
+            json!({"kind":"confirm","destination":"/tmp"}),
+            json!({"kind":"discover","roots":[]}),
+            json!({"kind":"manual","path":true}),
+        ] {
+            assert!(payload::<setup::Request>(&request(action)).is_err());
+        }
+        let invalid = InvokeBody::Json(json!({
+            "version": 2, "revision": "review", "action": {"kind":"discover"}
+        }));
+        assert!(payload::<setup::Request>(&invalid).is_err());
+        assert!(payload::<setup::Request>(&request(json!({"kind":"discover"}))).is_ok());
+    }
+
+    #[test]
+    fn switching_scanners_rejects_overlapping_operations_and_old_snapshots() {
+        let root = std::env::temp_dir().join(format!("cm-switch-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let fixture = Fixture(root.canonicalize().unwrap());
+        for name in ["first", "second"] {
+            let content = fixture.0.join(name).join("content");
+            fs::create_dir_all(content.join("cars/shared")).unwrap();
+            fs::create_dir_all(content.join("tracks/shared")).unwrap();
+        }
+        let library = Library::new();
+        let locations = Locations {
+            config: fixture.0.join("config/content-manager-linux"),
+            data: fixture.0.join("data/content-manager-linux"),
+            cache: fixture.0.join("cache/content-manager-linux"),
+            state: fixture.0.join("state/content-manager-linux"),
+        };
+        library.desktop.lock().unwrap().setup = Some(Setup::start(locations, Vec::new()));
+        let select = |name: &str| {
+            let game = fixture.0.join(name);
+            fs::write(game.join("acs.exe"), b"synthetic").unwrap();
+            let input = {
+                let desktop = library.desktop.lock().unwrap();
+                let setup = desktop.setup.as_ref().unwrap();
+                InvokeBody::Json(json!({
+                    "version": 1, "revision": setup.view.revision,
+                    "action": {"kind": "manual", "path": game}
+                }))
+            };
+            library.configure(payload(&input).unwrap()).unwrap();
+        };
+        select("first");
+        let startup = || {
+            let desktop = library.desktop.lock().unwrap();
+            desktop.installation.as_ref().unwrap().scanner.startup()
+        };
+        let old = startup();
+        let first = persisted_index(&old);
+        let (scan, generation) = {
+            let mut session = library.session.lock().unwrap();
+            session.active = Some(old.id);
+            session.update(old.id, Phase::Ready, Some(snapshot()));
+            (session.summary.scan, session.summary.generation)
+        };
+        select("second");
+        assert!(matches!(library.snapshot(generation), Err(Error::Stale)));
+        let current = startup();
+        assert_eq!(first.cars, persisted_index(&current).cars);
+        {
+            let mut session = library.session.lock().unwrap();
+            assert!(!session.summary.available);
+            session.active = Some(current.id);
+            assert!(!session.accepts(scan, old.id));
+            assert!(!session.accepts(scan, current.id));
+            assert!(session.accepts(session.summary.scan, current.id));
+        }
+        let desktop = library.desktop.lock().unwrap();
+        let second = desktop.installation.as_ref().unwrap();
+        fs::create_dir(second.content.join("cars/added")).unwrap();
+        assert_eq!(persisted_index(&second.scanner.rescan()).cars.len(), 2);
+    }
+
+    #[test]
     fn cancelled_cache_and_late_operations_cannot_replace_completed_content() {
         let locations = Locations {
             config: PathBuf::new(),
@@ -545,7 +747,7 @@ mod tests {
     #[test]
     fn startup_has_no_implicit_installation() {
         let library = Library::new();
-        assert!(library.configured().unwrap().is_none());
+        assert!(library.desktop.lock().unwrap().installation.is_none());
         assert!(!library.session.lock().unwrap().summary.available);
     }
 }

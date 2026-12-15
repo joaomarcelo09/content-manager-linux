@@ -459,3 +459,55 @@ summary {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.setup,
+.hero,
+header {
+  overflow-wrap: anywhere;
+}
+
+.setup :focus-visible {
+  outline: 3px solid #fff4de;
+  outline-offset: 3px;
+}
+
+.setup bdi {
+  display: block;
+  min-width: 0;
+  margin-block: 0.6rem;
+  color: #e2e4eb;
+  font: 0.9375rem/1.5 monospace;
+  white-space: pre-wrap;
+}
+
+.setup .toolbar bdi {
+  flex: 1 1 20rem;
+}
+
+.setup details,
+.setup form,
+.destination {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.setup summary {
+  color: #ff997a;
+  font-weight: 700;
+  padding-block: 0.4rem;
+}
+
+.setup button {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.setup details .toolbar,
+.destination button {
+  margin-top: 0.75rem;
+}
+
+.destination {
+  color: #ffb49c;
+}

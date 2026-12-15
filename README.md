@@ -3,10 +3,10 @@
 An independent Arch Linux desktop shell for owners of Assetto Corsa (Steam app 244210).
 Created by Joao Gomes with JG Factory.
 
-The status panel reports the native build version and whether local application paths can
-be resolved. Resolution only constructs paths. It says nothing about write access or
-directory existence. Steam and Assetto Corsa integrations are unconfigured. The app
-does no discovery, installation checks, game file edits or launching.
+The Linux desktop discovers native Steam installations and browses local content
+offline. Use the setup panel to choose a candidate, check additional Steam libraries
+or validate an absolute game folder. The app does not launch the game or modify
+game files. See [offline verification](LIBRARY-CHECKS.md) for isolated fixtures.
 
 ## Local development
 
@@ -85,7 +85,7 @@ after building. Start the release binary from the workspace root in a fresh subs
 
 Keep the session display and runtime directory available. Discard the sandbox after
 closing. Check that the embedded page starts with no external requests or dev server,
-both integrations say “Not configured”, and application paths resolve. Check the
+setup offers manual validation, no installation is selected and paths resolve. Check the
 session network monitor for attempted outbound connections. Inspect the window at
 1280×720, 1920×1080, 3440×1440 and 360×480 with reduced motion enabled. Confirm
 readable text, vertical scrolling where needed and visible Tab focus. Activate Refresh
@@ -97,29 +97,52 @@ in browser-only mode and the keyboard recovery case in Vitest.
 - `cm-domain` owns the status and location contracts. `cm-adapters` separates Linux
   path resolution from the unconfigured Steam and game implementations. Absolute XDG
   roots take precedence over home defaults. Each gets a `content-manager-linux` suffix.
-- Only the local main window receives `allow-get-status`. The host validates the whole
-  JSON body `{"version":1}`. Replies use camelCase fields and errors use a stable
-  `code`. Paths and native errors stay out of the UI. No event permissions are needed.
-  Future events should use resource-specific names such as `status-changed`, versioned
-  camelCase payloads, typed Rust and TypeScript definitions and scoped listeners with
-  cleanup. Keep refresh requests separate from notifications.
+- The local main window can request status, setup changes, library scans, index
+  data and thumbnails. Requests use version 1 and reject unknown fields. Setup
+  shows the paths required for review. Errors exclude paths and native details.
+  Only manual validation takes a path. Other setup actions use the current
+  revision and backend-owned choices. Library notifications carry only the
+  version and trigger a fresh read. Listeners detach when scanning stops.
 - Use synthetic data only. Put shared samples in `fixtures/<adapter>/` and construct
   isolated roots in tests. Never include game assets, proprietary content, real Steam
   libraries, identifiers tied to people, personal paths, credentials or machine logs.
 
-## Opt-in native Steam discovery
+## Desktop setup
+
+The first library request runs discovery off the UI thread. A sole valid candidate
+is selected automatically on first run. With several candidates the user chooses.
+Approve additional library roots individually. Manual validation works without a
+manifest. Prefix inspection requires a discovered installation with a matching
+manifest. Discover again checks installations and readiness. Refresh library also
+revalidates the active selection and performs an explicit rescan.
+
+Version 1 of `$XDG_CONFIG_HOME/content-manager-linux/installation.json` stores
+the selected canonical installation, association flag and filesystem identities.
+The fallback base is `$HOME/.config`. Reads are limited to 16 KiB. Writes replace
+the file atomically in the app directory. Linked paths and unsafe files are refused.
+If recovery is needed, explicitly choose a verified installation again. Browsing
+can continue when saving fails. Startup rechecks the layout and identities.
+Switching discards the previous scan, selection and approval. A warm start can
+show cached results while the scanner validates the content.
+
+For an absolute link outside approved roots, review its target before allowing
+inspection. Confirm the resolved configuration directory separately. Inspection
+and confirmation are session-only and never enable writes. Recheck after changing
+links. A different installation, prefix, Documents or destination identity requires
+new confirmation. Escaping relative paths remain blocked.
+
+## Native Steam discovery
 
 The Rust backend can call `cm_adapters::steam::native_roots(home, data_home)`
 with an absolute home and optional XDG data home. It derives the conventional
 `.local/share/Steam`, `.steam/steam`, `.steam/root` and absolute XDG Steam paths
-without reading the environment or disk. Startup and status remain unconfigured.
+without reading the environment or disk. The desktop supplies the Linux locations.
 
 Import `cm_domain::discovery::SteamDiscovery` to call
 `Native.discover(&roots, &approved_libraries)`. Each supplied Steam root includes
 its default library. Additional entries from `steamapps/libraryfolders.vdf`
 require an exact caller-approved library root. Unapproved paths are returned in
-`pending_libraries` without probing them. Treat them as untrusted input. Keep
-paths inside the backend. Issues identify the input root by zero-based index
+`pending_libraries` without probing them. Treat them as untrusted input. Only expose paths needed for selection and approval. Issues identify the input root by zero-based index
 and the failed stage by library number where applicable. A missing manifest
 can simply mean the game is absent. Retain all canonical candidates for selection.
 
@@ -140,7 +163,7 @@ a manifest. Both flows require a readable regular `acs.exe` and directories
 `content/cars` and `content/tracks`. These layout assumptions have only synthetic
 fixtures. They do not establish binary authenticity, ownership or launch readiness.
 
-## Opt-in Proton inspection
+## Proton inspection
 
 Call `Native.inspect_configuration(&installation, &library, &approved_destinations)`
 with the selected canonical game path, its explicitly approved canonical library

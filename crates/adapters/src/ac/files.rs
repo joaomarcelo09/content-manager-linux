@@ -17,18 +17,18 @@ fn descriptor(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
-pub(super) struct Directory(File);
+pub(crate) struct Directory(File);
 
 impl Directory {
-    pub(super) fn root(path: &Path) -> Result<Self, Problem> {
+    pub(crate) fn root(path: &Path) -> Result<Self, Problem> {
         Self::walk(path, false)
     }
 
-    pub(super) fn cache(path: &Path) -> Result<Self, Problem> {
+    pub(crate) fn cache(path: &Path) -> Result<Self, Problem> {
         Self::walk(path, true)
     }
 
-    pub(super) fn path(&self) -> PathBuf {
+    pub(crate) fn path(&self) -> PathBuf {
         descriptor(&self.0)
     }
 
@@ -88,7 +88,7 @@ impl Directory {
         Ok(Self(file))
     }
 
-    pub(super) fn regular(&self, name: &str) -> Result<File, Problem> {
+    pub(crate) fn regular(&self, name: &str) -> Result<File, Problem> {
         let file = self.entry(name)?;
         let metadata = file.metadata().map_err(io_error)?;
         if !metadata.is_file() {
