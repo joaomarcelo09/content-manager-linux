@@ -1,6 +1,6 @@
 {
   "identifier": "main",
-  "description": "Read local status and manage library scans and previews from the main window.",
+  "description": "Read local status and manage library scans, previews and local diagnostics from the main window.",
   "local": true,
   "windows": ["main"],
   "permissions": [
@@ -11,6 +11,8 @@
     "allow-refresh-library",
     "allow-cancel-scan",
     "allow-get-preview",
+    "allow-preview-diagnostics",
+    "allow-export-diagnostics",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

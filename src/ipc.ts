@@ -153,3 +153,67 @@ export function changeScan(scan: number, cancel: boolean) {
 export function getPreview(generation: number, item: Target) {
   return invoke<ArrayBuffer>("get_preview", { version: 1, generation, item });
 }
+
+type DiagnosticsPreview = { version: 1; revision: number; report: string };
+
+function isDiagnosticEvent(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const event = value as Record<string, unknown>;
+  const fields = Object.keys(event).length;
+  if (event.category === "unknown") return fields === 1;
+  if (typeof event.code !== "string") return false;
+
+  if (event.category === "status") {
+    return fields === 2 && ["available", "locationsUnavailable"].includes(event.code);
+  }
+  if (event.category === "setup") {
+    const codes = [
+      "unconfigured",
+      "selected",
+      "confirmed",
+      "needsAttention",
+      "unavailable",
+      "stale",
+    ];
+    return fields === 2 && codes.includes(event.code);
+  }
+  if (event.category !== "scan" || fields !== 6 || typeof event.persisted !== "boolean") {
+    return false;
+  }
+  if (!["cached", "ready", "cancelled", "failed"].includes(event.code)) return false;
+  return [event.cars, event.tracks, event.warnings].every(
+    (count) => typeof count === "number" && Number.isSafeInteger(count) && count >= 0,
+  );
+}
+
+export async function previewDiagnostics() {
+  const preview = await invoke<DiagnosticsPreview>("preview_diagnostics", { version: 1 });
+  if (
+    preview.version !== 1 ||
+    !Number.isInteger(preview.revision) ||
+    typeof preview.report !== "string" ||
+    preview.report.length > 1024 * 1024
+  ) {
+    throw new Error("Invalid preview");
+  }
+  const report = JSON.parse(preview.report);
+  if (
+    report.version !== 1 ||
+    Object.keys(report).length !== 3 ||
+    typeof report.truncated !== "boolean" ||
+    !Array.isArray(report.events) ||
+    !report.events.every(isDiagnosticEvent)
+  ) {
+    throw new Error("Invalid report");
+  }
+  return {
+    revision: preview.revision,
+    report: preview.report,
+    count: report.events.length as number,
+    truncated: report.truncated as boolean,
+  };
+}
+
+export function exportDiagnostics(revision: number) {
+  return invoke<"saved" | "cancelled">("export_diagnostics", { version: 1, revision });
+}

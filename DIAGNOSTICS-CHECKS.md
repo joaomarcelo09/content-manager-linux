@@ -1,0 +1,16 @@
+# Offline diagnostics verification
+
+The desktop keeps a best-effort session history in memory. Service calls skip recording on contention or collection failure. Version 1 contains only `version`, `truncated` and chronological `events`. Status and setup have fixed codes. Scans have a fixed code, car, track and top-level warning counts, and a cache persistence flag. Missing scan results have zero counts. Unrecognized input is summarized as `unknown` without details.
+
+History keeps up to 32,768 events and 2 MiB of serialized JSON. A preview keeps up to 1 MiB. Both limits include the envelope, punctuation and whitespace. Each drops whole oldest events first and marks `truncated` when it does. Refresh replaces the preview. Export saves the reviewed bytes even if more events arrive. Nothing is saved on exit.
+
+## Guarded candidate
+
+Use a disposable offline Linux desktop with isolated home and XDG directories, synthetic data, a local ext4 or tmpfs destination and pre-provisioned build dependencies. Keep real installations and accounts inaccessible. Use the externally regenerated Cargo lock for the direct gtk and futures-channel dependencies and Serde rc feature. Run external formatting and checks before review and repeat after changes.
+
+- Run `npm run format:check`, `npm run lint`, `npm test`, `npm run build` and `cargo test --locked -p content-manager-linux --features synthetic-library`. The diagnostics Rust tests compare retained events, preview and disk against synthetic fixtures and exercise both exact byte boundaries.
+- Follow the [synthetic library fixture instructions](LIBRARY-CHECKS.md) with `python3 scripts/library_fixture.py large` and `npm run build:desktop -- --features synthetic-library`. Start only the guarded candidate offline. Refresh and cancel scans. For setup and status use only the disposable onboarding fixture described in the same guide. Include fake USER_SENTINEL and ACCOUNT_SENTINEL directory names and an invalid manual path.
+- At 360×480 and ultrawide, also with 200% text, Tab through the existing controls to **Preview diagnostics**. Press Enter. Confirm the JSON wraps, keyboard scrolling works, and focus stays visible. Check that the preview contains no fixture names, paths, account identifiers, credentials or content IDs.
+- Trigger another scan without refreshing the preview. Tab to **Export preview**, press Enter and cancel the GTK chooser with Escape. Check the empty destination directory, focus return and cancellation announcement. Retry with an existing file, symlink and unwritable folder. Verify no changes and that browsing still works.
+- Save to a new file. Compare its bytes to the reviewed textarea value, parse it as JSON, inspect all keys and values, check size with `wc -c` and permissions with `stat -c %a`. Expect mode 600 with a normal umask. Unsupported filesystems fail closed because publishing requires an unnamed temporary file and a new hard link. Use a genuinely local directory since the chooser cannot distinguish network mounts presented as local paths.
+- Refresh the preview to see new outcomes. Restart to verify earlier history is gone. Keep GitGuardian, hosted desktop and all approved-head checks as merge gates.
