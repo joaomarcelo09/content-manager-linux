@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
-fn io_error(error: io::Error) -> Error {
+pub(super) fn io_error(error: io::Error) -> Error {
     match error.kind() {
         io::ErrorKind::NotFound => Error::Missing,
         _ => Error::Inaccessible,
@@ -51,13 +51,32 @@ impl Directory {
         Ok((canonical, Self(file)))
     }
 
-    fn child(&self, name: &str) -> Result<File, Error> {
-        check_name(name)?;
-        let file = OpenOptions::new()
+    pub(super) fn descriptor(&self) -> PathBuf {
+        descriptor(&self.0)
+    }
+
+    pub(super) fn try_clone(&self) -> Result<Self, Error> {
+        self.0.try_clone().map(Self).map_err(io_error)
+    }
+
+    pub(super) fn metadata(&self) -> Result<fs::Metadata, Error> {
+        self.0.metadata().map_err(io_error)
+    }
+
+    pub(super) fn entry(&self, name: &std::ffi::OsStr) -> Result<File, Error> {
+        if Path::new(name).file_name() != Some(name) {
+            return Err(Error::UnsafePath);
+        }
+        OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
             .open(descriptor(&self.0).join(name))
-            .map_err(io_error)?;
+            .map_err(io_error)
+    }
+
+    fn child(&self, name: &str) -> Result<File, Error> {
+        check_name(name)?;
+        let file = self.entry(name.as_ref())?;
         if file.metadata().map_err(io_error)?.is_symlink() {
             return Err(Error::UnsafePath);
         }
@@ -65,14 +84,17 @@ impl Directory {
     }
 
     pub(super) fn directory(&self, name: &str) -> Result<Self, Error> {
-        let file = self.child(name)?;
+        Self::from_file(self.child(name)?)
+    }
+
+    pub(super) fn from_file(file: File) -> Result<Self, Error> {
         if !file.metadata().map_err(io_error)?.is_dir() {
             return Err(Error::InvalidFileType);
         }
         Ok(Self(file))
     }
 
-    fn regular(&self, name: &str) -> Result<File, Error> {
+    pub(super) fn regular(&self, name: &str) -> Result<File, Error> {
         let file = self.child(name)?;
         if !file.metadata().map_err(io_error)?.is_file() {
             return Err(Error::InvalidFileType);

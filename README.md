@@ -139,3 +139,35 @@ and numbered objects with a `path` field are supported. Limits are 16 MiB per fi
 a manifest. Both flows require a readable regular `acs.exe` and directories
 `content/cars` and `content/tracks`. These layout assumptions have only synthetic
 fixtures. They do not establish binary authenticity, ownership or launch readiness.
+
+## Opt-in Proton inspection
+
+Call `Native.inspect_configuration(&installation, &library, &approved_destinations)`
+with the selected canonical game path, its explicitly approved canonical library
+and any additional canonical directories approved for inspection. The adapter
+checks the library's 244210 manifest and game layout again. A manual selection
+alone establishes no association. Keep discovery results for browsing even if
+inspection fails. Once revalidated, `browsable_installation` remains available
+through prefix, permission and configuration failures.
+
+The supported synthetic layout is `steamapps/compatdata/244210/pfx/drive_c/users`
+with exactly one direct user directory containing a `Documents` entry. Library,
+prefix and user directories must be physical directories. The optional UTF-8
+`244210/version` marker (up to 256 bytes) is a prefix hint. It cannot establish
+Steam's current tool selection, so compatibility stays unknown and inspection
+does not establish launch readiness.
+
+`Documents` and its `Assetto Corsa` directory may use relative or absolute
+symlinks. Both resolutions share 32 hops. Absolute targets must start inside
+the prefix or an approved destination. Relative traversal must stay within
+these roots at every step. Use a canonical external root for relocated
+Documents. Inspection requires read and search access and checks write access
+on the final directory without creating anything.
+
+Show the resolved paths from `configuration()` before explicit user consent.
+Only then call `confirm()` and retain its opaque, process-local result. Call
+`mutation(Some(&confirmation))` on a fresh inspection to check the paths and
+directory identities. Open handles pin the game, prefix, Documents and
+configuration directories against inode reuse. Discard stale confirmations.
+This is a read-only readiness check. It neither performs writes nor guarantees
+that paths will stay unchanged after inspection.

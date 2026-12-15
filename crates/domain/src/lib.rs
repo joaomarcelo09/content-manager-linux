@@ -1,3 +1,4 @@
+pub mod configuration;
 pub mod discovery;
 
 use std::path::PathBuf;

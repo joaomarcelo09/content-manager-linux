@@ -1,3 +1,6 @@
+#[path = "steam/configuration.rs"]
+mod configuration;
+
 use cm_adapters::steam::{native_roots, Native};
 use cm_domain::discovery::{
     Discovery, DiscoveryError as Error, DiscoverySource as Source, SteamDiscovery,
