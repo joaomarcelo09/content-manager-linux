@@ -106,3 +106,36 @@ in browser-only mode and the keyboard recovery case in Vitest.
 - Use synthetic data only. Put shared samples in `fixtures/<adapter>/` and construct
   isolated roots in tests. Never include game assets, proprietary content, real Steam
   libraries, identifiers tied to people, personal paths, credentials or machine logs.
+
+## Opt-in native Steam discovery
+
+The Rust backend can call `cm_adapters::steam::native_roots(home, data_home)`
+with an absolute home and optional XDG data home. It derives the conventional
+`.local/share/Steam`, `.steam/steam`, `.steam/root` and absolute XDG Steam paths
+without reading the environment or disk. Startup and status remain unconfigured.
+
+Import `cm_domain::discovery::SteamDiscovery` to call
+`Native.discover(&roots, &approved_libraries)`. Each supplied Steam root includes
+its default library. Additional entries from `steamapps/libraryfolders.vdf`
+require an exact caller-approved library root. Unapproved paths are returned in
+`pending_libraries` without probing them. Treat them as untrusted input. Keep
+paths inside the backend. Issues identify the input root by zero-based index
+and the failed stage by library number where applicable. A missing manifest
+can simply mean the game is absent. Retain all canonical candidates for selection.
+
+The Linux adapter trusts the resolved targets of caller-selected roots, including
+Steam aliases. It requires procfs at `/proc/self/fd` to traverse pinned directories
+and read regular files. Descendant symlinks are rejected. Revalidate selections
+before later use because files can change after discovery.
+
+Supported files are UTF-8 text KeyValues with one quoted section, quoted strings,
+escaped quotes and backslashes, braces and `//` comments. Both numeric path strings
+and numbered objects with a `path` field are supported. Limits are 16 MiB per file,
+64 object levels, 262,144 fields and 1,024 top-level library list entries.
+`appmanifest_244210.acf` must declare AppState appid 244210 and a single safe
+`installdir` name beneath `steamapps/common`.
+
+`Native.validate_manual(&installation)` accepts a selected game directory without
+a manifest. Both flows require a readable regular `acs.exe` and directories
+`content/cars` and `content/tracks`. These layout assumptions have only synthetic
+fixtures. They do not establish binary authenticity, ownership or launch readiness.
