@@ -1,3 +1,4 @@
+mod configuration;
 mod files;
 mod keyvalues;
 
@@ -5,6 +6,7 @@ use cm_domain::discovery::{
     Discovery, DiscoveryError as Error, DiscoveryIssue, DiscoverySource as Source, SteamDiscovery,
 };
 use cm_domain::{Integration, Steam};
+pub use configuration::{Confirmation, Inspection};
 use files::{check_name, check_root, Directory};
 use keyvalues::Value;
 use std::collections::HashSet;
