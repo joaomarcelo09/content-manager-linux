@@ -1,7 +1,16 @@
 {
   "identifier": "main",
-  "description": "Read local application status from the main window.",
+  "description": "Read local status and manage library scans and previews from the main window.",
   "local": true,
   "windows": ["main"],
-  "permissions": ["allow-get-status"]
+  "permissions": [
+    "allow-get-status",
+    "allow-get-library",
+    "allow-get-index",
+    "allow-refresh-library",
+    "allow-cancel-scan",
+    "allow-get-preview",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
 }

@@ -16,3 +16,4 @@ tauri = "2"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+synthetic-library = []

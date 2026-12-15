@@ -1,5 +1,17 @@
-import { useQuery } from "@tanstack/react-query";
-import { getStatus, type Status, type StatusFailure } from "./ipc";
+import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Pair } from "./Picker";
+import { useKeyboardFocus } from "./useKeyboardFocus";
+import {
+  changeScan,
+  getLibrary,
+  type Snapshot,
+  getStatus,
+  isLibraryChanged,
+  type Status,
+  type StatusFailure,
+} from "./ipc";
 
 const messages: Record<StatusFailure["code"], string> = {
   invalidRequest: "The desktop app rejected the request. Check that both versions match.",
@@ -79,7 +91,139 @@ function StatusPanel() {
   );
 }
 
+function scanning(data?: Snapshot) {
+  return data?.phase === "scanning" || data?.phase === "cached";
+}
+
+function Library() {
+  const client = useQueryClient();
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const { data, error, refetch, isFetching } = useQuery({
+    queryKey: ["library"],
+    queryFn: () => getLibrary(client.getQueryData<Snapshot>(["library"])),
+    retry: (count, reason) => String(reason) === "stale" && count < 2,
+    retryDelay: 50,
+    networkMode: "always",
+    refetchInterval: (query) => (scanning(query.state.data) ? 750 : false),
+    refetchOnWindowFocus: false,
+  });
+  const busy = scanning(data);
+
+  useEffect(() => {
+    if (!busy) return;
+    let live = true;
+    const stop = listen("library-changed", ({ payload }) => {
+      if (live && isLibraryChanged(payload)) void refetch({ cancelRefetch: false });
+    }).catch(() => undefined);
+    return () => {
+      live = false;
+      void stop.then((unlisten) => unlisten?.());
+    };
+  }, [busy, refetch]);
+
+  async function act() {
+    if (!data || pending) return;
+    setPending(true);
+    setFailed(false);
+    try {
+      await changeScan(data.scan, busy);
+    } catch (reason) {
+      setFailed(reason !== "stale");
+    } finally {
+      await refetch();
+      setPending(false);
+    }
+  }
+
+  if (error) {
+    return (
+      <section>
+        <p role="alert">Library unavailable. Check the desktop service and retry.</p>
+        <button aria-disabled={isFetching} onClick={() => !isFetching && void refetch()}>
+          Retry library
+        </button>
+      </section>
+    );
+  }
+  if (!data) return <p role="status">Checking library…</p>;
+  if (data.phase === "unconfigured") {
+    return (
+      <>
+        <div className="hero">
+          <span>Steam App ID 244210</span>
+          <h1>Assetto Corsa</h1>
+          <p>Library unavailable until a game installation is configured.</p>
+        </div>
+        <StatusPanel />
+      </>
+    );
+  }
+
+  const { phase, index, generation } = data;
+  let action = "Refresh library";
+  if (busy) action = "Cancel scan";
+  if (phase === "failed" || phase === "cancelled") action = "Retry scan";
+
+  return (
+    <div className="library">
+      <div className="toolbar intro">
+        <div>
+          <span className="eyebrow">Assetto Corsa / Local library</span>
+          <h1>Content selection</h1>
+          <p>Search by name or ID. Use ↑ ↓ to browse and Enter to select.</p>
+        </div>
+        <button aria-disabled={pending} onClick={() => void act()}>
+          {action}
+        </button>
+      </div>
+      <div className="scan" role="status">
+        {busy && <progress aria-label="Scanning content" />}
+        {phase === "cached" && "Cached results · Checking for changes… "}
+        {phase === "scanning" && "Scanning library… "}
+        {busy && data.steps + " steps"}
+        {phase === "ready" && index && `${index.cars.length} cars · ${index.tracks.length} tracks`}
+        {phase === "ready" && !data.persisted && " · Cache unavailable"}
+        {phase === "cancelled" && "Scan cancelled."}
+        {phase === "failed" && "Scan failed. Check access to the installation and retry."}
+        {!busy && phase !== "ready" && index && " Showing the last completed scan."}
+      </div>
+      {failed && <p role="alert">Could not change the scan. Try again.</p>}
+      {index && (
+        <>
+          {index.warnings.length > 0 && (
+            <details className="warning">
+              <summary>{index.warnings.length} library warnings</summary>
+              <p>{index.warnings.map((w) => w.source + " · " + w.problem).join(", ")}</p>
+            </details>
+          )}
+          {!index.cars.length && !index.tracks.length && (
+            <p>Library empty. Refresh after adding local content.</p>
+          )}
+          <div className="grid">
+            <Pair
+              number="01"
+              label="Cars"
+              dependent="Skins"
+              items={index.cars}
+              generation={generation}
+            />
+            <Pair
+              number="02"
+              label="Tracks"
+              dependent="Layouts"
+              items={index.tracks}
+              generation={generation}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
+  const main = useKeyboardFocus();
   return (
     <>
       <header>
@@ -88,13 +232,8 @@ export default function App() {
           <span className="mode">Offline mode</span>
         </div>
       </header>
-      <main className="wrap">
-        <div className="hero">
-          <span>Steam App ID 244210</span>
-          <h1>Assetto Corsa</h1>
-          <p>Independent content manager for Linux</p>
-        </div>
-        <StatusPanel />
+      <main ref={main} className="wrap">
+        <Library />
       </main>
     </>
   );
