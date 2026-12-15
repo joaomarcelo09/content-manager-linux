@@ -2,8 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type Status = {
   appVersion: string;
-  steam: "notConfigured";
-  game: "notConfigured";
+  steam: "notConfigured" | "selected";
+  game: "notConfigured" | "selected";
 };
 
 export type StatusFailure = {
@@ -25,8 +25,8 @@ export async function getStatus(): Promise<Status> {
     if (
       typeof result.appVersion !== "string" ||
       !result.appVersion.trim() ||
-      result.steam !== "notConfigured" ||
-      result.game !== "notConfigured"
+      !["notConfigured", "selected"].includes(result.steam) ||
+      !["notConfigured", "selected"].includes(result.game)
     ) {
       throw new Error("Invalid status response");
     }
@@ -36,7 +36,36 @@ export async function getStatus(): Promise<Status> {
   }
 }
 
+export type Setup = {
+  revision: string;
+  epoch: number;
+  selected: string | null;
+  candidates: string[];
+  libraries: string[];
+  incomplete: boolean;
+  saved: boolean;
+  notice: string | null;
+  readiness: {
+    prefixVersion: string | null;
+    guidance: string | null;
+    pendingRoot: string | null;
+    documents: string | null;
+    destination: string | null;
+    confirmed: boolean;
+  };
+};
+
+export type SetupAction =
+  | { kind: "discover" | "inspect" | "confirm" }
+  | { kind: "select" | "library"; index: number }
+  | { kind: "manual"; path: string };
+
+export function updateSetup(revision: string, action: SetupAction) {
+  return invoke<void>("update_setup", { version: 1, revision, action });
+}
+
 export type Summary = {
+  setup?: Setup | null;
   scan: number;
   generation: number;
   phase: "unconfigured" | "scanning" | "cached" | "ready" | "cancelled" | "failed";
@@ -106,7 +135,11 @@ function choices(index: Index): Library {
 export async function getLibrary(previous?: Snapshot): Promise<Snapshot> {
   const summary = await invoke<Summary>("get_library", { version: 1 });
   if (!summary.available) return summary;
-  if (previous?.generation === summary.generation && previous.index) {
+  if (
+    previous?.generation === summary.generation &&
+    previous.setup?.epoch === summary.setup?.epoch &&
+    previous.index
+  ) {
     return { ...summary, index: previous.index };
   }
   const index = await invoke<Index>("get_index", { version: 1, generation: summary.generation });

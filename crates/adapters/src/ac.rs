@@ -1,5 +1,5 @@
 mod cache;
-mod files;
+pub(crate) mod files;
 mod metadata;
 pub mod preview;
 pub mod scan;

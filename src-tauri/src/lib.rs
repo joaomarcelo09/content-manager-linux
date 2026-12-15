@@ -1,4 +1,5 @@
 mod library;
+mod setup;
 
 use cm_adapters::{ac, linux::Xdg, steam};
 use cm_domain::{status, Integration, LocationProvider};
@@ -15,6 +16,7 @@ struct StatusRequest {
 #[serde(rename_all = "camelCase")]
 enum IntegrationState {
     NotConfigured,
+    Selected,
 }
 
 impl From<Integration> for IntegrationState {
@@ -64,8 +66,23 @@ fn read_status(
 }
 
 #[tauri::command]
-fn get_status(request: Request<'_>) -> Result<StatusResponse, StatusError> {
-    read_status(request.body(), &Xdg)
+async fn get_status(
+    request: Request<'_>,
+    library: tauri::State<'_, library::Library>,
+) -> Result<StatusResponse, StatusError> {
+    let mut status = read_status(request.body(), &Xdg)?;
+    let service = library.inner().clone();
+    let (steam, game) = tauri::async_runtime::spawn_blocking(move || service.integrations())
+        .await
+        .map_err(|_| StatusError::LocationsUnavailable)?
+        .map_err(|_| StatusError::LocationsUnavailable)?;
+    if steam {
+        status.steam = IntegrationState::Selected;
+    }
+    if game {
+        status.game = IntegrationState::Selected;
+    }
+    Ok(status)
 }
 
 pub fn run() {
@@ -74,6 +91,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_status,
             library::get_library,
+            library::update_setup,
             library::get_index,
             library::refresh_library,
             library::cancel_scan,
@@ -151,6 +169,7 @@ mod tests {
             json!([
                 "allow-get-status",
                 "allow-get-library",
+                "allow-update-setup",
                 "allow-get-index",
                 "allow-refresh-library",
                 "allow-cancel-scan",
