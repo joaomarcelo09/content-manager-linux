@@ -207,3 +207,57 @@ and source comparisons. Record CPU, RAM, storage, OS and revision alongside
 the results. These are backend timings in one process. G03 still needs five
 release process starts through interactive GUI search on documented hardware
 after JGT-9/10, with all samples, median under 3 s and maximum reported.
+
+## Offline content thumbnails
+
+Use `cm_adapters::ac::preview::Previews::new(content: &Path, index: Arc<ContentIndex>) -> Result<Previews, Problem>`
+with the backend's absolute content directory and the completed scan for that
+installation. Replace the service on rescan or installation change and discard
+old replies. Pass only `Item::Car(CarId)`, `Item::Skin(SkinId)`, `Item::Track(TrackId)`
+or `Item::Layout(LayoutId)` to `request(&Item) -> std::sync::mpsc::Receiver<Outcome>`.
+Poll the receiver off the rendering path. Two shared workers handle up to eight
+additional queued requests across installations. A full queue returns `Busy`
+immediately. Retry visible items when capacity frees up.
+
+| Indexed item            | Directory under content      | First choice  |
+| ----------------------- | ---------------------------- | ------------- |
+| Car                     | `cars/<car>/ui`              | `badge.png`   |
+| Skin                    | `cars/<car>/skins/<skin>`    | `preview.png` |
+| Track or default layout | `tracks/<track>/ui`          | `preview.png` |
+| Named layout            | `tracks/<track>/ui/<layout>` | `preview.png` |
+
+After an absent badge, use the same sequence as the other items. Try
+`preview.png`, `preview.jpg`, then `preview.jpeg`. Only absence permits fallback.
+Use placeholders for `Missing` (no candidate) and `Invalid` (unknown or unsafe
+identity, replaced root, unsafe file, read failure or rejected image). Each
+request checks parent membership, revalidates the content, cars and tracks
+directories and opens only local, singly linked regular files without symlinks.
+
+Use static non-interlaced PNG or 8-bit baseline three-component JPEG with one
+interleaved scan, 4:4:4, 4:2:2 or 4:2:0 sampling and at most 256 segments through
+the scan header. Match the extension. Limits are 16 MiB encoded, 8192 pixels
+per side, 16 million pixels and 64 MiB decoded pixel data including high bit
+depths. PNG uses row decoding with a 4 MiB decoder allocation limit.
+`Outcome::Thumbnail(Arc<[u8]>)` contains an RGBA8 PNG up to 2 MiB, scaled
+without enlargement to fit 512 × 512. Each service keeps up to 16 results in
+memory. Reads recheck the source and hash the format and bytes before reuse,
+so even same-size edits invalidate a hit. No cache destination is required.
+
+For external verification, refresh Cargo.lock for the new dependencies and
+run `cargo fmt --all` before checking the final diff. On a provisioned Linux
+host with the locked dependencies available, run the synthetic probes.
+
+```bash
+cargo fmt --all -- --check
+cargo test --offline --locked -p cm-adapters --lib ac::preview::
+cargo test --offline --locked -p cm-adapters --test ac preview::
+cargo clippy --offline --locked -p cm-adapters --all-targets -- -D warnings
+```
+
+Check the two active and eight queued jobs, rejection and recovery, header
+limits, output dimensions, priority changes, eviction and installation
+isolation. The mixed fixtures exercise truncation, oversized files, unsafe
+links, a socket and root replacement alongside valid images. For process
+memory measurements, use the release test executable from the indexing
+probe with `/usr/bin/time -v "$probe" preview:: --test-threads=1`. Peak RSS
+includes fixtures, workers, encoded inputs and cache in addition to pixels.
