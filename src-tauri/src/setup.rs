@@ -118,6 +118,7 @@ pub(crate) struct Setup {
     pub(crate) view: View,
     roots: Vec<PathBuf>,
     libraries: Vec<PathBuf>,
+    candidate_count: usize,
     selected: Option<Selection>,
     external: Vec<PathBuf>,
     review: Option<Inspection>,
@@ -141,6 +142,7 @@ impl Setup {
             roots,
             view: View::default(),
             libraries: Vec::new(),
+            candidate_count: 0,
             selected: None,
             external: Vec::new(),
             review: None,
@@ -179,13 +181,13 @@ impl Setup {
                 DiscoveryError::Missing | DiscoveryError::ApprovalRequired
             )
         });
-        let count = result.candidates.len();
+        self.candidate_count = result.candidates.len();
         self.view.candidates = result
             .candidates
             .into_iter()
             .filter(|p| visible(p))
             .collect();
-        self.view.incomplete |= count != self.view.candidates.len();
+        self.view.incomplete |= self.candidate_count != self.view.candidates.len();
         self.view.libraries = result
             .pending_libraries
             .into_iter()
@@ -198,7 +200,7 @@ impl Setup {
             if !selection.associated && self.view.candidates.contains(&selection.path) {
                 self.select(selection.path.clone(), true);
             }
-        } else if self.view.candidates.len() == 1 {
+        } else if self.candidate_count == 1 && self.view.candidates.len() == 1 {
             self.select(self.view.candidates[0].clone(), true);
         }
     }

@@ -1,4 +1,6 @@
 use super::*;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -109,6 +111,47 @@ fn choices_switch_and_removed_selection_never_silently_falls_back() {
     assert_eq!(tree.start().view.selected, Some(b.join(GAME)));
     fs::remove_dir_all(b).unwrap();
     assert!(tree.start().view.selected.is_none());
+}
+
+#[test]
+fn hidden_installation_requires_explicit_selection() {
+    for name in [
+        OsStr::from_bytes(b"hidden-\xff"),
+        OsStr::new("hidden-\u{202e}"),
+    ] {
+        let tree = Tree::new();
+        let game = tree.library("a").join(GAME);
+        let b = tree.library("b");
+        let hidden = tree.0.join(name);
+        fs::rename(&b, &hidden).unwrap();
+        symlink(&hidden, &b).unwrap();
+
+        let mut setup = tree.start();
+        let discovered = Native.discover(&setup.roots, &[]);
+        assert_eq!(discovered.candidates.len(), 2);
+        assert!(discovered.candidates.contains(&hidden.join(GAME)));
+        assert!(setup.view.incomplete);
+        assert_eq!(setup.view.candidates, vec![game.clone()]);
+        assert!(setup.selected.is_none());
+        assert_eq!(settings::load(&setup.locations), Err(Problem::Missing));
+
+        apply(&mut setup, Action::Discover {});
+        assert!(setup.selected.is_none());
+        assert_eq!(settings::load(&setup.locations), Err(Problem::Missing));
+        apply(&mut setup, Action::Select { index: 0 });
+        assert_eq!(setup.view.selected.as_ref(), Some(&game));
+        assert!(setup.view.saved);
+        assert_eq!(tree.start().view.selected, Some(game));
+    }
+}
+
+#[test]
+fn single_visible_installation_is_selected_and_saved() {
+    let tree = Tree::new();
+    let game = tree.library("a").join(GAME);
+    let setup = tree.start();
+    assert_eq!(setup.view.selected, Some(game));
+    assert!(setup.view.saved);
 }
 
 #[test]
