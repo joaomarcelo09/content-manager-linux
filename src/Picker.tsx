@@ -162,6 +162,7 @@ function Picker({ label, items, selected, select, generation }: Props) {
 }
 
 type PairProps = {
+  onChoice: (pair: [Choice | undefined, Choice | undefined]) => void;
   items: Choice[];
   generation: number;
   label: string;
@@ -169,11 +170,12 @@ type PairProps = {
   number: string;
 };
 
-export function Pair({ items, generation, label, dependent, number }: PairProps) {
+export function Pair({ items, generation, label, dependent, number, onChoice }: PairProps) {
   const [ids, setIds] = useState<{ parent?: string; child?: string }>({});
   const [removed, setRemoved] = useState("");
   const parent = items.find((item) => item.id === ids.parent);
   const child = parent?.children?.find((item) => item.id === ids.child);
+  useLayoutEffect(() => onChoice([parent, child]), [parent, child, onChoice]);
   const root = useRef<HTMLElement>(null);
   const hadFocus = useRef(false);
 

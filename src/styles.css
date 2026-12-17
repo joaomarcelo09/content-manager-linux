@@ -540,3 +540,86 @@ header {
   outline: 3px solid white;
   outline-offset: 4px;
 }
+.drive {
+  overflow-wrap: anywhere;
+}
+.drive .toolbar,
+.drive details,
+.drive p,
+.drive code,
+.driveFields,
+.consent,
+.driveActions {
+  margin-block: 12px;
+}
+.drive summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.driveFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 14px;
+  align-items: end;
+}
+.drive strong,
+.drive select,
+.drive code {
+  display: block;
+}
+.drive small,
+.drive label {
+  color: #ced1de;
+}
+.drive select,
+.drive code {
+  font: inherit;
+  color: inherit;
+  background: #101115;
+  border: 1px solid #484b58;
+  padding: 10px;
+  width: 100%;
+  border-radius: 7px;
+}
+.drive code {
+  font-family: monospace;
+  white-space: pre-wrap;
+  user-select: all;
+}
+.drive .consent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.drive input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+.driveActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.drive button:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+.drive :focus-visible {
+  outline: 3px solid white;
+  outline-offset: 3px;
+}
+.drive .toolbar button,
+.driveActions button:last-child {
+  background: #353744;
+  color: white;
+}
+.drive [role="alert"] {
+  color: #ffac98;
+}
+.recovery {
+  border-block: 1px solid var(--line);
+  padding-block: 12px;
+  margin-bottom: 16px;
+}

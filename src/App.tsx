@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { SetupPanel } from "./SetupPanel";
+import { Drive } from "./Drive";
+import type { Choice } from "./ipc";
 import { Pair } from "./Picker";
 import { useKeyboardFocus } from "./useKeyboardFocus";
 import {
@@ -104,6 +106,14 @@ function countLabel(count: number, label: string) {
 }
 
 function Library() {
+  const [[car, skin], setCar] = useState<[Choice | undefined, Choice | undefined]>([
+    undefined,
+    undefined,
+  ]);
+  const [[track, layout], setTrack] = useState<[Choice | undefined, Choice | undefined]>([
+    undefined,
+    undefined,
+  ]);
   const client = useQueryClient();
   const restoring = useRef(false);
   const [pending, setPending] = useState(false);
@@ -237,6 +247,7 @@ function Library() {
           <div className="grid" key={data.setup?.epoch}>
             <Pair
               number="01"
+              onChoice={setCar}
               label="Cars"
               dependent="Skins"
               items={index.cars}
@@ -244,6 +255,7 @@ function Library() {
             />
             <Pair
               number="02"
+              onChoice={setTrack}
               label="Tracks"
               dependent="Layouts"
               items={index.tracks}
@@ -251,6 +263,18 @@ function Library() {
             />
           </div>
         </>
+      )}
+      {data.setup?.selected && (
+        <Drive
+          key={data.setup.epoch}
+          generation={generation}
+          ready={phase === "ready" && !!index && !pending}
+          confirmed={data.setup.readiness.confirmed}
+          car={car}
+          skin={skin}
+          track={track}
+          layout={layout}
+        />
       )}
     </div>
   );
@@ -263,7 +287,7 @@ export default function App() {
       <header>
         <div className="wrap">
           <span className="brand">Content Manager Linux</span>
-          <span className="mode">Offline mode</span>
+          <span className="mode">Local library</span>
         </div>
       </header>
       <main ref={main} className="wrap">
