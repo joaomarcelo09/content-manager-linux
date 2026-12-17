@@ -1,6 +1,7 @@
 pub mod configuration;
 pub mod content;
 pub mod discovery;
+pub mod practice;
 
 use std::path::PathBuf;
 
