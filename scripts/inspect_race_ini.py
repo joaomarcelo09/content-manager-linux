@@ -63,13 +63,18 @@ def read_file(path):
         for part in parts[:-1]:
             directory = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
             descriptors.append(directory)
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
-        descriptors.append(fd)
-        info = os.fstat(fd)
+        pinned = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+        descriptors.append(pinned)
+        info = os.fstat(pinned)
         if not stat.S_ISREG(info.st_mode):
             raise InspectionError("Select an existing regular file; special files are not supported.")
         if info.st_size > LIMIT:
             raise InspectionError("File exceeds the 1 MiB limit.")
+        fd = os.open(f"/proc/self/fd/{pinned}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        descriptors.append(fd)
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or (info.st_dev, info.st_ino) != (opened.st_dev, opened.st_ino):
+            raise InspectionError("Cannot safely open the selected file.")
         data = bytearray()
         while len(data) <= LIMIT:
             chunk = os.read(fd, min(65536, LIMIT + 1 - len(data)))
@@ -92,9 +97,10 @@ def read_file(path):
 def parse_snapshot(data):
     try:
         content = data.decode("utf-8-sig")
-        if "\x00" in content:
+        content = content.replace("\r\n", "\n")
+        if any(char in content for char in "\x00\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
             raise ValueError
-        for line in content.splitlines():
+        for line in content.split("\n"):
             stripped = line.strip()
             if not stripped or stripped.startswith(("#", ";")):
                 continue
@@ -177,5 +183,25 @@ def main():
     return 0
 
 
+def run():
+    try:
+        try:
+            status = main()
+        except SystemExit as error:
+            status = error.code
+        sys.stdout.flush()
+        sys.stderr.flush()
+        return status
+    except (Exception, KeyboardInterrupt):
+        try:
+            sys.stderr.write("Inspection failed: input or output error.\n")
+            sys.stderr.flush()
+        except Exception:
+            pass
+        sys.stdout = None
+        sys.stderr = None
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

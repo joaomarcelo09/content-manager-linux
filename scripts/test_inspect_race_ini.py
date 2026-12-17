@@ -1,12 +1,17 @@
 import os
+import importlib.util
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 SCRIPT = Path(__file__).with_name("inspect_race_ini.py")
+SPEC = importlib.util.spec_from_file_location("inspect_race_ini", SCRIPT)
+inspector = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(inspector)
 
 
 class InspectionTests(unittest.TestCase):
@@ -77,7 +82,7 @@ class InspectionTests(unittest.TestCase):
         valid = self.fixture("valid", b"[RACE]\nTRACK=x\n")
         for index, data in enumerate(cases):
             with self.subTest(index=index):
-                path = self.fixture(f"bad{index}", data + self.probe.encode())
+                path = self.fixture(f"bad{index}", b"# " + self.probe.encode() + b"\n" + data)
                 result = self.run_tool(path)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("Inspection failed", result.stderr)
@@ -96,6 +101,19 @@ class InspectionTests(unittest.TestCase):
         self.assertIn("limit", result.stderr)
         self.assert_private(result)
 
+    def test_unsupported_line_separators(self):
+        for separator in ("\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            with self.subTest(separator=repr(separator)):
+                data = f"[RACE]{separator}TRACK=x\n".encode()
+                path = self.fixture("separator", data)
+                result = self.run_tool(path)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Inspection failed", result.stderr)
+                self.assert_private(result)
+        result = self.run_tool(self.fixture("crlf", b"[RACE]\r\nTRACK=x\r\n"))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("RACE TRACK: present", result.stdout)
+
     def test_symlinks_special_files_and_missing(self):
         regular = self.fixture("regular", b"[RACE]\nMODEL=x\n")
         link = self.root / "link"
@@ -108,6 +126,63 @@ class InspectionTests(unittest.TestCase):
             with self.subTest(path=path.name):
                 result = self.run_tool(path)
                 self.assertEqual(result.returncode, 1)
+                self.assert_private(result)
+
+    def test_special_file_is_never_opened_for_reading(self):
+        fifo = self.root / "fifo"
+        os.mkfifo(fifo)
+        real_open = os.open
+        calls = []
+
+        def record_open(path, flags, *args, **kwargs):
+            calls.append((path, flags))
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(inspector.os, "open", side_effect=record_open):
+            with self.assertRaises(inspector.InspectionError):
+                inspector.read_file(str(fifo))
+        self.assertTrue(calls[-1][1] & os.O_PATH)
+        self.assertTrue(calls[-1][1] & os.O_NOFOLLOW)
+        self.assertFalse(any(str(path).startswith("/proc/self/fd/") for path, flags in calls))
+
+    def test_reopened_file_must_match_pinned_file(self):
+        original = self.fixture("original", b"[RACE]\nTRACK=x\n")
+        replacement = self.fixture("replacement", b"[RACE]\nTRACK=y\n")
+        real_open = os.open
+
+        def replace_reopen(path, flags, *args, **kwargs):
+            if str(path).startswith("/proc/self/fd/"):
+                path = str(replacement)
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(inspector.os, "open", side_effect=replace_reopen):
+            with self.assertRaises(inspector.InspectionError):
+                inspector.read_file(str(original))
+
+    def test_stream_failures_are_private(self):
+        path = self.fixture("snapshot", b"[RACE]\nTRACK=x\n")
+        code = """
+import sys
+class Broken:
+    def read(self, *args): raise OSError(probe)
+    def readline(self, *args): raise OSError(probe)
+    def write(self, *args): raise OSError(probe)
+    def flush(self): raise OSError(probe)
+mode, probe, script, path = sys.argv[1:]
+sys.argv = [script, '--reread', path]
+if mode == 'stdin': sys.stdin = Broken()
+if mode == 'stdout': sys.stdout = Broken()
+if mode == 'stderr':
+    sys.stderr = Broken()
+    sys.argv.append('--invalid')
+exec(compile(open(script, 'rb').read(), '<script>', 'exec'))
+"""
+        for mode in ("stdin", "stdout", "stderr"):
+            with self.subTest(mode=mode):
+                result = subprocess.run([sys.executable, "-c", code, mode, self.probe, str(SCRIPT), str(path)],
+                                        text=True, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("Traceback", result.stderr)
                 self.assert_private(result)
 
     def test_argument_failures_and_help_are_private(self):
