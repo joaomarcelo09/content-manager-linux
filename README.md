@@ -5,8 +5,57 @@ Created by Joao Gomes with JG Factory.
 
 The Linux desktop discovers native Steam installations and browses local content
 offline. Use the setup panel to choose a candidate, check additional Steam libraries
-or validate an absolute game folder. The app does not launch the game or modify
-game files. See [offline verification](LIBRARY-CHECKS.md) for isolated fixtures.
+or validate an absolute game folder. Browsing remains read-only. Drive can start a selected Practice
+and replace race.ini after review and confirmation. See [offline verification](LIBRARY-CHECKS.md) for isolated fixtures.
+
+## Drive a Practice session
+
+This local build targets the verified native Steam installation under
+`~/.local/share/Steam`, AppID 244210, Steam Linux Runtime 4 and
+`Proton-CachyOS Latest-x86_64_v3`. Use the default steamuser Documents
+location and a physical configuration directory. The synthetic-library
+feature disables Practice.
+
+1. Run a vanilla single-car Practice with a default layout through Steam once.
+   Exit normally. The app requires an existing UTF-8 race.ini with the verified
+   single-player Practice fields.
+2. In Steam → Assetto Corsa → Properties → General, use the following line
+   if Launch Options is empty. Leave existing custom options alone.
+
+   ```text
+   PROTON_LOG=1 STEAM_COMPAT_LAUNCHER_SERVICE=proton %command%
+   ```
+
+   This enables Proton logging and allows local software to run commands in
+   the game environment. Use it only on a trusted desktop. Remove the line
+   and restart the game to disable the service. The app never edits Steam.
+
+3. Open Assetto Corsa through Steam. Leave the official launcher at the menu.
+   In Content Manager, confirm the destination and wait for the scan. Choose
+   a car and skin, then a track with one default layout and select that layout.
+4. In Drive, select 10 or 20 minutes and Clear or Mid Clear. Review Practice
+   checks the launcher, prefix, content and configuration. Only Start Practice
+   writes the five reviewed values and requests the simulator.
+5. Verify the session in game and exit normally. Keep the settings only if
+   the requested session loaded. Restore previous settings to return to the
+   prior file. Cancellation leaves unresolved work pending.
+
+### Recovery
+
+The private directory `$XDG_STATE_HOME/content-manager-linux/practice-244210`
+(default base `~/.local/state`) holds the journal and up to five completed
+backups. The app offers the latest applicable restore. After interruption,
+open the same installation and confirm the destination again. Wait for the
+simulator to exit. If a backup is missing or the target has changed, preserve
+the files and compare them manually. Never copy an older backup over a newer
+configuration without review.
+
+The guard coordinates instances sharing the state directory. Checks compare
+file and directory identity, mode, modification time and SHA-256 before
+atomic replacement. Another writer can still race the final check and rename.
+Keep other editors closed. A system crash can leave an unpublished temporary
+file beside the destination. Atomic replacement changes the inode and timestamps.
+Unsupported metadata, ambiguous entries and symlinks block Drive.
 
 ## Local development
 
@@ -127,7 +176,7 @@ show cached results while the scanner validates the content.
 
 For an absolute link outside approved roots, review its target before allowing
 inspection. Confirm the resolved configuration directory separately. Inspection
-and confirmation are session-only and never enable writes. Recheck after changing
+and confirmation are session-only. Drive requires a separate review before Start. Recheck after changing
 links. A different installation, prefix, Documents or destination identity requires
 new confirmation. Escaping relative paths remain blocked.
 
@@ -174,7 +223,8 @@ inspection fails. Once revalidated, `browsable_installation` remains available
 through prefix, permission and configuration failures.
 
 The supported synthetic layout is `steamapps/compatdata/244210/pfx/drive_c/users`
-with exactly one direct user directory containing a `Documents` entry. Library,
+with exactly one direct player directory containing a `Documents` entry. The shared
+`Public` folder is excluded. Library,
 prefix and user directories must be physical directories. The optional UTF-8
 `244210/version` marker (up to 256 bytes) is a prefix hint. It cannot establish
 Steam's current tool selection, so compatibility stays unknown and inspection
