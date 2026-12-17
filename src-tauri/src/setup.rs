@@ -341,6 +341,20 @@ impl Setup {
         Ok(())
     }
 
+    pub(crate) fn confirmed_directory(&self, directory: &Path) -> bool {
+        let Some(selected) = &self.selected else {
+            return false;
+        };
+        let Some(library) = selected.library() else {
+            return false;
+        };
+        let inspection = Native.inspect_configuration(&selected.path, library, &self.external);
+        inspection.mutation(self.approval.as_ref()) == MutationReadiness::Confirmed
+            && inspection
+                .configuration()
+                .is_ok_and(|config| config.directory.join("cfg") == directory)
+    }
+
     fn inspect(&mut self, confirm: bool) {
         let review = self.review.take();
         let mut prior = self.approval.take();

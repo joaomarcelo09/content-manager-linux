@@ -110,6 +110,7 @@ pub fn run() {
         .manage(library::Library::new())
         .invoke_handler(tauri::generate_handler![
             get_status,
+            library::drive::practice,
             library::get_library,
             library::update_setup,
             library::get_index,
@@ -190,6 +191,7 @@ mod tests {
             capability["permissions"],
             json!([
                 "allow-get-status",
+                "allow-practice",
                 "allow-get-library",
                 "allow-update-setup",
                 "allow-get-index",

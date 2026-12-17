@@ -1,0 +1,389 @@
+mod store;
+use super::{Library, Phase};
+use cm_domain::practice::Selection;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use store::{direct, ensure, Record, Result, Store, BUSY};
+const SETUP: &str =
+    "Drive requires the verified native Steam installation, AppID 244210, CachyOS v3 and Runtime 4.";
+const SERVICE: &str =
+    "Open Assetto Corsa from Steam with the launcher service enabled. Leave the official launcher idle.";
+const STALE: &str = "The selection or configuration changed. Refresh the library and review again.";
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum Action {
+    Status,
+    Preview {
+        generation: u32,
+        selection: Selection,
+    },
+    Start {
+        generation: u32,
+        selection: Selection,
+        token: String,
+    },
+    Restore {
+        key: String,
+    },
+    Keep {
+        key: String,
+    },
+}
+
+struct Route {
+    steam: PathBuf,
+    game: PathBuf,
+    client: PathBuf,
+    proton: PathBuf,
+}
+impl Route {
+    fn new() -> Result<Self> {
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or(SETUP)?);
+        let steam = home.join(".local/share/Steam");
+        Ok(Self {
+            game: steam.join("steamapps/common/assettocorsa"),
+            client: steam.join("steamapps/common/SteamLinuxRuntime_4/pressure-vessel/bin/steam-runtime-launch-client"),
+            proton: steam.join("compatibilitytools.d/Proton-CachyOS Latest-x86_64_v3/proton"),
+            steam,
+        })
+    }
+    fn command(&self) -> Command {
+        let mut c = Command::new(&self.client);
+        c.arg("--inside-app=244210")
+            .arg(format!("--directory={}", self.game.display()))
+            .arg("--")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        c
+    }
+    fn ready(&self, s: &Selection) -> Result<()> {
+        let content = self.game.join("content");
+        for path in [
+            &self.game.join("acs.exe"),
+            &self.client,
+            &self.proton,
+            &content
+                .join("cars")
+                .join(&s.car)
+                .join("skins")
+                .join(&s.skin),
+            &content
+                .join("tracks")
+                .join(&s.track)
+                .join("ui/ui_track.json"),
+            &content.join("weather").join(&s.weather).join("weather.ini"),
+        ] {
+            direct(path)?;
+            ensure(
+                if path.ends_with(&s.skin) {
+                    path.is_dir()
+                } else {
+                    path.is_file()
+                },
+                STALE,
+            )?;
+        }
+        let mut launcher = false;
+        for (pid, name) in processes()? {
+            if name == "assettocorsa.ex" || name == "assettocorsa.exe" {
+                let env = fs::read(pid.join("environ")).map_err(|_| SERVICE)?;
+                let has = |v: &str| env.split(|b| *b == 0).any(|x| x == v.as_bytes());
+                ensure(
+                    has("SteamAppId=244210")
+                        && env.split(|b| *b == 0).any(|x| {
+                            x.starts_with(
+                                format!(
+                                    "STEAM_COMPAT_TOOL_PATHS={}:",
+                                    self.proton.parent().unwrap().display()
+                                )
+                                .as_bytes(),
+                            )
+                        }),
+                    SETUP,
+                )?;
+                launcher = true;
+            }
+        }
+        ensure(launcher, SERVICE)?;
+        let mut probe = self.command();
+        probe
+            .args([
+                "/usr/bin/printenv",
+                "SteamAppId",
+                "STEAM_COMPAT_DATA_PATH",
+                "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+            ])
+            .stdout(Stdio::piped());
+        let mut child = probe.spawn().map_err(|_| SERVICE)?;
+        let start = Instant::now();
+        while child.try_wait().map_err(|_| SERVICE)?.is_none() {
+            if start.elapsed() >= Duration::from_secs(5) {
+                thread::spawn(move || {
+                    let _ = child.wait_with_output();
+                });
+                return Err(
+                    "Steam service did not respond. Check the launcher before retrying.".into(),
+                );
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let reply = child.wait_with_output().map_err(|_| SERVICE)?;
+        ensure(
+            reply.status.success()
+                && reply.stdout
+                    == format!(
+                        "244210\n{}/steamapps/compatdata/244210\n{}\n",
+                        self.steam.display(),
+                        self.steam.display()
+                    )
+                    .as_bytes(),
+            SERVICE,
+        )?;
+        ensure(!busy_process()?, BUSY)
+    }
+}
+fn processes() -> Result<Vec<(PathBuf, String)>> {
+    let mut result = vec![];
+    for dir in fs::read_dir("/proc").map_err(|_| BUSY)? {
+        let path = dir.map_err(|_| BUSY)?.path();
+        if !path
+            .file_name()
+            .unwrap()
+            .as_encoded_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        if let Ok(name) = fs::read_to_string(path.join("comm")) {
+            result.push((path, name.trim().to_ascii_lowercase()));
+        }
+    }
+    Ok(result)
+}
+fn game_running() -> Result<bool> {
+    Ok(processes()?
+        .iter()
+        .any(|(_, n)| matches!(n.as_str(), "acs.exe" | "acs_x86.exe")))
+}
+// On a desktop restart the process that dispatched Practice can outlive the lock.
+fn busy_process() -> Result<bool> {
+    for (path, name) in processes()? {
+        if matches!(name.as_str(), "acs.exe" | "acs_x86.exe") {
+            return Ok(true);
+        }
+        if name == "steam-runtime-l" {
+            let cmd = fs::read(path.join("cmdline")).unwrap_or_default();
+            if cmd
+                .split(|b| *b == 0)
+                .any(|arg| arg == b"--inside-app=244210")
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+fn status(store: &Store) -> Result<Value> {
+    let Some(r) = store.record()? else {
+        return Ok(json!({"phase":"idle"}));
+    };
+    let active = store.lock.try_lock().is_err() || busy_process()?;
+    let phase = if active {
+        r.phase.as_str()
+    } else {
+        match r.phase.as_str() {
+            "prepared" | "dispatched" | "running" | "timeout" => "interrupted",
+            p => p,
+        }
+    };
+    let conflict = if !active && phase != "restored" {
+        store.check(&r).err()
+    } else {
+        None
+    };
+    Ok(
+        json!({"phase":phase,"key":r.key,"label":r.label,"active":active,"conflict":conflict,"target":store.target,"directory":store.directory()}),
+    )
+}
+
+fn finish(store: &Store, key: &str, restore: bool) -> Result<Value> {
+    store.acquire()?;
+    ensure(!busy_process()?, BUSY)?;
+    let mut r = store.record()?.ok_or(STALE)?;
+    ensure(
+        r.key == key && r.phase != "restored" && (restore || r.phase == "exited"),
+        STALE,
+    )?;
+    store.finish(&mut r, restore)?;
+    Ok(json!({"phase":r.phase}))
+}
+fn observe(store: Store, mut r: Record, mut child: std::process::Child) {
+    let start = Instant::now();
+    let mut observation = Observation::default();
+    loop {
+        let running = game_running().ok();
+        if let Some(phase) = observation.update(start.elapsed(), running) {
+            r.phase = phase.into();
+            let _ = store.save(&r);
+        }
+        match child.try_wait() {
+            Ok(None) => thread::sleep(Duration::from_millis(500)),
+            result => {
+                let success = result.ok().flatten().map(|code| code.success());
+                r.phase = observation.finish(success, running).into();
+                let _ = store.save(&r);
+                break;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Observation {
+    seen: bool,
+    expired: bool,
+}
+impl Observation {
+    fn update(&mut self, elapsed: Duration, running: Option<bool>) -> Option<&'static str> {
+        if self.seen {
+            return None;
+        }
+        let expired_now = !self.expired && elapsed >= Duration::from_secs(120);
+        self.expired |= expired_now;
+        if running == Some(true) {
+            self.seen = true;
+            return Some(if self.expired { "late" } else { "running" });
+        }
+        expired_now.then_some("timeout")
+    }
+    fn finish(&self, success: Option<bool>, running: Option<bool>) -> &'static str {
+        match success {
+            Some(false) => "failed",
+            Some(true) if self.seen && !self.expired && running == Some(false) => "exited",
+            _ => "uncertain",
+        }
+    }
+}
+
+fn execute(lib: Library, action: Action) -> Result<Value> {
+    ensure(!cfg!(feature = "synthetic-library"), SETUP)?;
+    let route = Route::new()?;
+    let mut desktop = lib.desktop.lock().map_err(|_| BUSY)?;
+    lib.sync(&mut desktop).map_err(|_| SETUP)?;
+    let setup = desktop.setup.as_ref().ok_or(SETUP)?;
+    ensure(
+        setup.associated() && setup.content() == Some(route.game.join("content")),
+        SETUP,
+    )?;
+    let target = route
+        .steam
+        .join("steamapps/compatdata/244210/pfx/drive_c/users/steamuser")
+        .join("Documents/Assetto Corsa/cfg/race.ini");
+    if !matches!(action, Action::Status) {
+        ensure(setup.confirmed_directory(target.parent().ok_or(SETUP)?), "Confirm the current destination in setup first. If it changed, rediscover the installation.")?;
+    }
+    let store = Store::open(setup.locations.state.join("practice-244210"), target)?;
+    let (generation, selection, token) = match action {
+        Action::Status => return status(&store),
+        Action::Restore { key } => return finish(&store, &key, true),
+        Action::Keep { key } => return finish(&store, &key, false),
+        Action::Preview {
+            generation,
+            selection,
+        } => (generation, selection, None),
+        Action::Start {
+            generation,
+            selection,
+            token,
+        } => (generation, selection, Some(token)),
+    };
+    store.acquire()?;
+    if let Some(r) = store.record()? {
+        ensure(
+            matches!(r.phase.as_str(), "restored" | "kept"),
+            "Resolve your previous session before starting.",
+        )?;
+    }
+    let session = lib.session.lock().map_err(|_| BUSY)?;
+    ensure(session.summary.phase == Phase::Ready, STALE)?;
+    let snapshot = session.snapshot(generation).map_err(|_| STALE)?;
+    selection.validate(&snapshot.index)?;
+    route.ready(&selection)?;
+    let (stamp, b) = store.snapshot()?;
+    let data = selection.preview(&b)?;
+    let expected = store.token(&stamp, &(generation, &selection))?;
+    let Some(token) = token else {
+        return Ok(json!({"token":expected,"target":store.target}));
+    };
+    ensure(token == expected, STALE)?;
+    let label = format!(
+        "{} / {} · {} (Default) · {} min · {}",
+        selection.car, selection.skin, selection.track, selection.minutes, selection.weather
+    );
+    let mut r = store.apply(stamp, &data, label)?;
+    let key = r.key.clone();
+    if game_running()? || !store.check(&r)? {
+        return Err(BUSY.into());
+    }
+    let child = route
+        .command()
+        .arg(&route.proton)
+        .arg("runinprefix")
+        .arg(route.game.join("acs.exe"))
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|_| "Dispatch failed. Review recovery.")?;
+    r.phase = "dispatched".into();
+    let _ = store.save(&r);
+    thread::spawn(move || observe(store, r, child));
+    Ok(json!({"key":key,"phase":"dispatched"}))
+}
+#[tauri::command]
+pub(crate) async fn practice(library: tauri::State<'_, Library>, action: Action) -> Result<Value> {
+    let service = library.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || execute(service, action))
+        .await
+        .map_err(|_| "Practice unavailable. Check recovery.")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn startup_requires_a_fresh_observation() {
+        let mut a = Observation::default();
+        assert_eq!(a.finish(Some(true), Some(false)), "uncertain");
+        assert_eq!(
+            a.update(Duration::from_secs(8), Some(true)),
+            Some("running")
+        );
+        assert_eq!(a.finish(Some(true), Some(false)), "exited");
+        assert_eq!(a.finish(Some(true), None), "uncertain");
+        assert_eq!(a.finish(Some(false), Some(false)), "failed");
+        let mut b = Observation::default();
+        assert_eq!(
+            b.update(Duration::from_secs(120), Some(false)),
+            Some("timeout")
+        );
+        assert_eq!(b.update(Duration::from_secs(121), Some(true)), Some("late"));
+        assert_eq!(b.finish(Some(true), Some(false)), "uncertain");
+    }
+    #[test]
+    fn ipc_does_not_take_commands_or_paths() {
+        for data in [
+            json!({"action":"restore","key":"x","path":"elsewhere"}),
+            json!({"action":"start","command":"other"}),
+        ] {
+            assert!(serde_json::from_value::<Action>(data).is_err());
+        }
+    }
+}

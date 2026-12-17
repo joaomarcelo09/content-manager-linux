@@ -39,7 +39,10 @@ fn id(p: &Path) -> Result<[u64; 2]> {
     Ok([m.dev(), m.ino()])
 }
 fn hash(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
 pub struct Stamp {
@@ -132,6 +135,9 @@ pub struct Store {
     pub lock: File,
 }
 impl Store {
+    pub fn directory(&self) -> &Path {
+        &self.dir
+    }
     pub fn open(dir: PathBuf, target: PathBuf) -> Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
@@ -325,6 +331,48 @@ mod tests {
             fs::remove_file(&s.target).unwrap();
             std::os::unix::fs::symlink(s.journal(), &s.target).unwrap();
             assert!(s.snapshot().is_err());
+        })
+    }
+    #[test]
+    fn before_replace_and_after_restore_are_recoverable() {
+        fixture(|s| {
+            let (original, prior) = s.snapshot().unwrap();
+            let key = unique().unwrap();
+            write_new(&s.dir.join(format!("{key}.bak")), &prior, 0o600).unwrap();
+            let (tmp, applied) = s.stage(b"pending", &original).unwrap();
+            let mut r = Record {
+                key,
+                original,
+                applied,
+                phase: "prepared".into(),
+                label: "test".into(),
+                restore: None,
+            };
+            s.save(&r).unwrap();
+            assert!(!s.check(&s.record().unwrap().unwrap()).unwrap());
+            s.commit(&tmp, &r.original, &r.applied).unwrap();
+            assert!(s
+                .apply(r.applied.clone(), b"new", "blocked".into())
+                .is_err());
+            let (tmp, restored) = s.stage(&prior, &r.applied).unwrap();
+            r.restore = Some(restored.clone());
+            s.save(&r).unwrap();
+            s.commit(&tmp, &r.applied, &restored).unwrap();
+            let mut interrupted = s.record().unwrap().unwrap();
+            s.finish(&mut interrupted, true).unwrap();
+            assert_eq!(s.snapshot().unwrap().0, restored);
+        })
+    }
+    #[test]
+    fn backup_and_stage_failure_never_publish() {
+        fixture(|s| {
+            let (prior, _) = s.snapshot().unwrap();
+            let mut invalid = prior.clone();
+            invalid.dir = [0, 0];
+            assert!(s.stage(b"test", &invalid).is_err());
+            fs::remove_dir(&s.dir).unwrap();
+            assert!(s.apply(prior.clone(), b"test", "failed".into()).is_err());
+            assert_eq!(s.snapshot().unwrap().0, prior);
         })
     }
     #[test]

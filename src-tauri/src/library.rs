@@ -1,3 +1,4 @@
+pub(crate) mod drive;
 use crate::diagnostics::{Diagnostics, Event as Diagnostic, ScanCode, SetupCode};
 use crate::setup::{self, Setup};
 use cm_adapters::ac::{preview, scan};
