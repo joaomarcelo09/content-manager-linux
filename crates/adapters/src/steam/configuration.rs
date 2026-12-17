@@ -166,6 +166,10 @@ fn unique_user(users: Directory, path: PathBuf) -> Result<Location, Error> {
     let mut has_user = false;
     for entry in fs::read_dir(users.descriptor()).map_err(io_error)? {
         let name = entry.map_err(io_error)?.file_name();
+        // Proton creates a shared Public/Documents alongside the actual user profile.
+        if name == "Public" {
+            continue;
+        }
         let file = users.entry(&name)?;
         if file.metadata().map_err(io_error)?.is_file() {
             continue;

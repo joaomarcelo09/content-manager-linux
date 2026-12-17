@@ -213,3 +213,18 @@ fn approved_roots_do_not_authorize_linked_destinations_elsewhere() {
     );
     assert_eq!(state(&tree.0), before);
 }
+
+#[test]
+fn proton_public_documents_never_serves_as_the_player_profile() {
+    let tree = Tree::new();
+    let library = tree.library("selected");
+    fs::create_dir_all(library.join(USERS).join("Public/Documents")).unwrap();
+    blocked(inspect(&library), Error::MissingUser);
+    let expected = documents(&library, "steamuser");
+    assert_eq!(
+        inspect(&library).configuration().unwrap().documents,
+        expected
+    );
+    documents(&library, "second");
+    blocked(inspect(&library), Error::AmbiguousUsers);
+}
