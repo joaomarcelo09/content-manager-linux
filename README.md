@@ -4,7 +4,7 @@ An independent Arch Linux desktop shell for owners of Assetto Corsa (Steam app 2
 Created by Joao Gomes with JG Factory.
 
 The Linux desktop discovers native Steam installations and browses local content
-offline. Use the setup panel to choose a candidate, check additional Steam libraries
+offline. Online opens first. Use Settings → Current installation to choose a candidate, check additional Steam libraries
 or validate an absolute game folder. Browsing remains read-only. Drive can start a selected Practice
 and replace race.ini after review and confirmation. See [offline verification](LIBRARY-CHECKS.md) for isolated fixtures.
 
@@ -35,7 +35,7 @@ feature disables Practice.
    and restart the game to disable the service. The app never edits Steam.
 
 3. Select **Start AC launcher** in Drive to open Assetto Corsa through Steam. Online starts the launcher automatically when you choose **Join server**. Leave the official launcher at the menu. You can minimize it.
-   In Content Manager, confirm the destination and wait for the scan. Choose
+   In Settings, confirm the destination once and wait for the scan. In Drive, choose
    a car and skin, then a track with one default layout and select that layout.
 4. In Drive, select 10 or 20 minutes and Clear or Mid Clear. Review Practice
    checks the launcher, prefix, content and configuration. Only Start Practice
@@ -49,7 +49,7 @@ feature disables Practice.
 The private directory `$XDG_STATE_HOME/content-manager-linux/practice-244210`
 (default base `~/.local/state`) holds the journal and up to five completed
 backups. The app offers the latest applicable restore. After interruption,
-open the same installation and confirm the destination again. Wait for the
+open the same installation. If prompted, review the destination in Settings. Wait for the
 simulator to exit. If a backup is missing or the target has changed, preserve
 the files and compare them manually. Never copy an older backup over a newer
 configuration without review.
@@ -179,8 +179,7 @@ Switching discards the previous scan, selection and approval. A warm start can
 show cached results while the scanner validates the content.
 
 For an absolute link outside approved roots, review its target before allowing
-inspection. Confirm the resolved configuration directory separately. Inspection
-and confirmation are session-only. Drive requires a separate review before Start. Recheck after changing
+inspection. Confirm the resolved configuration directory separately. Permission to inspect external links lasts for one session. For native Proton directories the app saves the confirmed destination in installation.json and validates the installation, prefix, Documents, configuration directory and cfg identities on restart. Drive requires a separate review before Start. Recheck after changing
 links. A different installation, prefix, Documents or destination identity requires
 new confirmation. Escaping relative paths remain blocked.
 
