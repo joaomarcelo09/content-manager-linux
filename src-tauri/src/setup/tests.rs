@@ -233,3 +233,23 @@ fn external_review_requires_fresh_identity_and_cannot_be_replayed() {
         .unwrap()
         .contains("Several users"));
 }
+#[test]
+fn remembers_only_matching_proton_directories() {
+    let tree = Tree::new();
+    let cfg = tree
+        .library("a")
+        .join(USERS)
+        .join("one/Documents/Assetto Corsa/cfg");
+    fs::create_dir_all(&cfg).unwrap();
+    let mut setup = tree.start();
+    assert!(!setup.view.readiness.confirmed);
+    apply(&mut setup, Action::Confirm {});
+    let mut reopened = tree.start();
+    assert!(reopened.view.readiness.confirmed && reopened.confirmed_directory(&cfg));
+    fs::rename(&cfg, cfg.with_file_name("previous")).unwrap();
+    fs::create_dir(&cfg).unwrap();
+    assert!(!reopened.confirmed_directory(&cfg));
+    reopened.check_approval();
+    assert!(!reopened.view.readiness.confirmed);
+    assert!(!tree.start().view.readiness.confirmed);
+}

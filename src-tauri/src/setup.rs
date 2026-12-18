@@ -64,6 +64,33 @@ struct Selection {
     path: PathBuf,
     identities: Vec<(u64, u64, Option<std::time::SystemTime>)>,
     associated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<Destination>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Destination {
+    documents: PathBuf,
+    directory: PathBuf,
+    identities: Vec<(u64, u64)>,
+    cfg: (u64, u64, Option<std::time::SystemTime>),
+}
+impl Destination {
+    fn inspect(review: &Inspection) -> Option<Self> {
+        let config = review.configuration().ok()?;
+        let cfg = config.directory.join("cfg");
+        let m = fs::symlink_metadata(&cfg).ok()?;
+        if !m.is_dir() || fs::canonicalize(&cfg).ok()? != cfg {
+            return None;
+        }
+        Some(Self {
+            documents: config.documents.clone(),
+            directory: config.directory.clone(),
+            identities: review.directory_ids()?.to_vec(),
+            cfg: (m.dev(), m.ino(), m.created().ok()),
+        })
+    }
 }
 
 fn visible(path: &Path) -> bool {
@@ -97,11 +124,15 @@ impl Selection {
             path,
             identities,
             associated,
+            destination: None,
         })
     }
 
     fn current(&self) -> bool {
-        self.version == 1 && Self::validate(&self.path, self.associated).as_ref() == Some(self)
+        self.version == 1
+            && Self::validate(&self.path, self.associated).is_some_and(|current| {
+                current.path == self.path && current.identities == self.identities
+            })
     }
 
     fn library(&self) -> Option<&Path> {
@@ -165,6 +196,21 @@ impl Setup {
             Err(_) => setup.view.notice = Some("Cannot read settings. Check XDG config access."),
         }
         setup.inspect(false);
+        if setup
+            .selected
+            .as_ref()
+            .and_then(|s| s.destination.as_ref())
+            .is_some_and(|d| {
+                setup
+                    .review
+                    .as_ref()
+                    .and_then(Destination::inspect)
+                    .as_ref()
+                    == Some(d)
+            })
+        {
+            setup.inspect(true);
+        }
         setup
     }
 
@@ -338,6 +384,23 @@ impl Setup {
             }
         }
         self.inspect(confirm);
+        if confirm && self.view.readiness.confirmed && self.view.saved {
+            if let Some(selected) = self.selected.as_mut() {
+                if let Some(library) = selected.library() {
+                    let inspection =
+                        Native.inspect_configuration(&selected.path, library, &self.external);
+                    if inspection.mutation(self.approval.as_ref()) == MutationReadiness::Confirmed {
+                        selected.destination = Destination::inspect(&inspection);
+                        if selected.destination.is_none()
+                            || !serde_json::to_vec(selected)
+                                .is_ok_and(|bytes| settings::save(&self.locations, &bytes).is_ok())
+                        {
+                            self.view.notice=Some("Confirmation applies only to this session. Check cfg and settings permissions.");
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -349,6 +412,13 @@ impl Setup {
             return false;
         };
         let inspection = Native.inspect_configuration(&selected.path, library, &self.external);
+        if selected
+            .destination
+            .as_ref()
+            .is_some_and(|d| Destination::inspect(&inspection).as_ref() != Some(d))
+        {
+            return false;
+        }
         inspection.mutation(self.approval.as_ref()) == MutationReadiness::Confirmed
             && inspection
                 .configuration()
@@ -372,7 +442,12 @@ impl Setup {
         if confirm {
             prior = review.and_then(|review| review.confirm().ok());
         }
-        let unchanged = inspection.mutation(prior.as_ref()) == MutationReadiness::Confirmed;
+        let unchanged = inspection.mutation(prior.as_ref()) == MutationReadiness::Confirmed
+            && (confirm
+                || selected
+                    .destination
+                    .as_ref()
+                    .is_none_or(|d| Destination::inspect(&inspection).as_ref() == Some(d)));
         if prior.is_some() && !unchanged {
             self.view.notice = Some("Destination changed. Review again before confirming.");
         }

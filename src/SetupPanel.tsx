@@ -33,13 +33,11 @@ export function SetupPanel({ setup, pending, act }: Props) {
             <Path value={selected} />
             {!setup.saved && <p>Selection not saved. Check XDG configuration permissions.</p>}
             <p>
-              Read-only browsing · Compatibility tool unknown
+              Steam installation
               {readiness.prefixVersion && <> · Prefix hint {readiness.prefixVersion}</>}
             </p>
             {readiness.guidance && <p>{readiness.guidance}</p>}
-            {readiness.confirmed && (
-              <p className="ready">Destination confirmed for this session.</p>
-            )}
+            {readiness.confirmed && <p className="ready">Destination confirmed.</p>}
           </>
         )}
         {!selected && !candidates.length && <p>No verified installations found.</p>}
@@ -62,7 +60,7 @@ export function SetupPanel({ setup, pending, act }: Props) {
           <Path value={readiness.destination} />
           {!readiness.confirmed && (
             <>
-              <p>Confirm this directory for this installation and session. No files will change.</p>
+              <p>Remember this destination while the installation and folders stay unchanged.</p>
               <button aria-disabled={pending} onClick={() => act({ kind: "confirm" })}>
                 Confirm destination
               </button>

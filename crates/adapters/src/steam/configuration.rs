@@ -27,6 +27,13 @@ pub struct Confirmation {
 }
 
 impl Inspection {
+    pub fn directory_ids(&self) -> Option<&[(u64, u64)]> {
+        self.destination
+            .as_ref()
+            .ok()
+            .map(|c| c.identities.as_slice())
+    }
+
     pub fn configuration(&self) -> Result<&Configuration, &Error> {
         self.destination.as_ref().map(|d| &d.configuration)
     }
