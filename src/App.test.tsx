@@ -659,6 +659,7 @@ it("requires separate keyboard actions to inspect and confirm the resolved desti
   });
   const user = userEvent.setup();
   renderApp();
+  await user.click(await screen.findByRole("button", { name: "Settings" }));
   const inspect = await screen.findByRole("button", { name: "Allow inspection" });
   expect(screen.queryByText(destination)).toBeNull();
   inspect.focus();
@@ -719,12 +720,21 @@ it("drops selections and a late index response on a switch with identical item I
     throw "missing";
   });
   renderApp();
+  expect(await screen.findByRole("button", { name: "Online" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(screen.queryByText("Current installation")).toBeNull();
+  expect(screen.queryByText("Offline diagnostics")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Drive" }));
   await user.click(await screen.findByRole("button", { name: /car-0/ }));
+  await user.click(screen.getByRole("button", { name: "Settings" }));
   await user.click(screen.getByText("Switch installation"));
   generation = 2;
   act(() => service.notify());
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_index", { version: 1, generation }));
   await user.click(screen.getByRole("button", { name: "Select /two" }));
+  await user.click(screen.getByRole("button", { name: "Drive" }));
   expect(await screen.findByText("Replacement")).toBeVisible();
   expect(screen.getByRole("button", { name: /car-0/ })).toHaveAttribute("aria-pressed", "false");
   await act(async () => {
@@ -737,82 +747,4 @@ it("drops selections and a late index response on a switch with identical item I
     revision: "first",
     action: { kind: "select", index: 1 },
   });
-});
-
-it("previews offline and exports only the reviewed revision by keyboard", async () => {
-  const user = userEvent.setup();
-  const report = '{"version":1,"truncated":true,"events":[\n{"category":"unknown"}\n]}';
-  vi.mocked(invoke)
-    .mockRejectedValueOnce("unavailable")
-    .mockResolvedValueOnce({ version: 1, revision: 7, report })
-    .mockResolvedValueOnce("cancelled")
-    .mockRejectedValueOnce({ nested: { path: "/home/USER_SENTINEL" } })
-    .mockResolvedValueOnce("saved");
-  renderApp();
-  const panel = within(screen.getByRole("region", { name: "Offline diagnostics" }));
-  await screen.findByRole("button", { name: "Retry library" });
-  expect(panel.queryByRole("textbox")).toBeNull();
-  expect(invoke).toHaveBeenCalledTimes(1);
-  await user.tab();
-  await user.tab();
-  const refresh = panel.getByRole("button", { name: "Preview diagnostics" });
-  expect(refresh).toHaveFocus();
-  await user.keyboard("{Enter}");
-  const preview = await panel.findByRole("textbox", { name: "Diagnostics JSON" });
-  expect(invoke).toHaveBeenLastCalledWith("preview_diagnostics", { version: 1 });
-  expect(preview).toHaveValue(report);
-  expect(preview).toHaveAttribute("readonly");
-  expect(panel.getByText(/Older events omitted/)).toBeVisible();
-  await user.tab();
-  expect(preview).toHaveFocus();
-  await user.tab();
-  const save = panel.getByRole("button", { name: /Export preview/ });
-  expect(save).toHaveFocus();
-  await user.keyboard("{Enter}");
-  expect(await panel.findByText("Export cancelled.")).toBeVisible();
-  expect(invoke).toHaveBeenLastCalledWith("export_diagnostics", { version: 1, revision: 7 });
-  expect(save).toHaveFocus();
-  await user.keyboard(" ");
-  expect(await panel.findByRole("alert")).toHaveTextContent("Export failed");
-  expect(document.body).not.toHaveTextContent("USER_SENTINEL");
-  expect(preview).toHaveValue(report);
-  await user.keyboard("{Enter}");
-  expect(await panel.findByText("Diagnostics saved.")).toBeVisible();
-  expect(save).toHaveFocus();
-  expect(screen.getByRole("button", { name: "Retry library" })).toBeEnabled();
-});
-
-it("recovers from preview failures and reports an empty session", async () => {
-  const user = userEvent.setup();
-  vi.mocked(invoke)
-    .mockRejectedValueOnce("unavailable")
-    .mockRejectedValueOnce({ error: [{ credential: "CREDENTIAL_SENTINEL" }] })
-    .mockResolvedValueOnce({
-      version: 1,
-      revision: 1,
-      report: JSON.stringify({
-        version: 1,
-        truncated: false,
-        events: [{ category: "unknown", details: { path: "PATH_SENTINEL" } }],
-      }),
-    })
-    .mockResolvedValueOnce({
-      version: 1,
-      revision: 1,
-      report: '{"version":1,"truncated":false,"events":[]}',
-    });
-  renderApp();
-  await screen.findByRole("button", { name: "Retry library" });
-  const panel = within(screen.getByRole("region", { name: "Offline diagnostics" }));
-  const refresh = panel.getByRole("button", { name: "Preview diagnostics" });
-  await user.click(refresh);
-  expect(await panel.findByRole("alert")).toHaveTextContent("Preview unavailable");
-  expect(document.body).not.toHaveTextContent("CREDENTIAL_SENTINEL");
-  expect(panel.queryByRole("button", { name: /Export preview/ })).toBeNull();
-  await user.keyboard("{Enter}");
-  expect(await panel.findByRole("alert")).toHaveTextContent("Preview unavailable");
-  expect(panel.queryByRole("textbox")).toBeNull();
-  await user.keyboard("{Enter}");
-  expect(await panel.findByText("No events recorded this session.")).toBeVisible();
-  expect(panel.queryByRole("alert")).toBeNull();
 });

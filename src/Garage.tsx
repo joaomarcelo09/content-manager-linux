@@ -1010,23 +1010,10 @@ export function Online({
               )}
             </>
           )}
-          {!confirmed && <p>Confirm your configuration destination above before joining.</p>}
+          {!confirmed && <p>Complete setup in Settings before joining.</p>}
         </div>
       )}
       {feedback}
-      <div className="package">
-        <h3>Low Fuel Motorsport</h3>
-        <p>
-          Choose an Assetto Corsa series, check its weekly DLC and mods, then register on LFM. Sync
-          the exact content, refresh your library and use the invitation for your assigned split. A
-          practice server is separate from the race.
-        </p>
-        <div className="driveActions">
-          <External page="races">LFM races</External>
-          <External page="sync">AC Sync / LFM App</External>
-          <External page="guide">Joining guide</External>
-        </div>
-      </div>
     </section>
   );
 }

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { DiagnosticsPanel } from "./DiagnosticsPanel";
+
 import { SetupPanel } from "./SetupPanel";
 import { Settings, Online, ModsPanel, invite } from "./Garage";
 import { Drive } from "./Drive";
@@ -133,7 +133,7 @@ function Launcher() {
   );
 }
 function Library() {
-  const [page, setPage] = useState("Drive");
+  const [tab, setPage] = useState("Online");
   const [initial, setInitial] = useState("");
   useEffect(() => {
     if ("__TAURI_INTERNALS__" in window)
@@ -222,6 +222,7 @@ function Library() {
     );
   }
   if (!data) return <p role="status">Checking library…</p>;
+  const page = data.setup?.selected ? tab : "Drive";
   const panel = (
     <>
       {data.setup && <SetupPanel setup={data.setup} pending={pending} act={act} />}
@@ -274,7 +275,7 @@ function Library() {
       </div>
       {data.setup?.selected && (
         <nav aria-label="Workspace" className="segmented pages">
-          {["Drive", "Online", "Settings", "Mods"].map((tab) => (
+          {["Online", "Drive", "Mods", "Settings"].map((tab) => (
             <button key={tab} aria-pressed={tab === page} onClick={() => setPage(tab)}>
               {tab}
             </button>
@@ -282,7 +283,8 @@ function Library() {
         </nav>
       )}
       {data.setup?.readiness.confirmed && page === "Drive" && <Launcher />}
-      <div hidden={page !== "Drive" && !!data.setup?.readiness.confirmed}>{panel}</div>
+      {page === "Settings" && panel}
+      {page !== "Settings" && failed && <p role="alert">Could not refresh the library.</p>}
       {page === "Online" && index && (
         <Online
           key={`online-${generation}`}
@@ -300,8 +302,8 @@ function Library() {
       {page === "Mods" && data.setup?.readiness.confirmed && (
         <ModsPanel key={`mods-${data.setup.epoch}`} />
       )}
-      {(page === "Mods" || page === "Settings") && !data.setup?.readiness.confirmed && (
-        <section>Confirm the current configuration destination above to continue.</section>
+      {page !== "Settings" && data.setup?.selected && !data.setup.readiness.confirmed && (
+        <button onClick={() => setPage("Settings")}>Finish installation setup in Settings</button>
       )}
       <div hidden={page !== "Drive"}>
         {index && (
@@ -389,7 +391,6 @@ export default function App() {
       </header>
       <main ref={main} className="wrap">
         <Library />
-        <DiagnosticsPanel />
       </main>
     </>
   );
