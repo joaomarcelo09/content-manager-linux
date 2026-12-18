@@ -464,12 +464,17 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
             let joining = matches!(action, Action::PrepareJoin);
             store.acquire()?;
             ensure(
-                !busy_process()?
-                    && store
-                        .record()?
-                        .is_none_or(|r| matches!(r.phase.as_str(), "restored" | "kept")),
-                "Finish the current session or recovery first.",
+                !busy_process()?,
+                "Assetto Corsa is running or still shutting down. Wait for it to exit.",
             )?;
+            if let Some(r) = store.record()? {
+                if !matches!(r.phase.as_str(), "restored" | "kept") {
+                    if let Err(reason) = store.check(&r) {
+                        return Err(format!("Recovery blocked for race.ini. {reason} Open Drive → Check status for the backup location."));
+                    }
+                    return Err("The previous session needs recovery. Open Drive → Check status and restore your previous settings.".into());
+                }
+            }
             if processes()?
                 .iter()
                 .any(|(_, name)| matches!(name.as_str(), "assettocorsa.ex" | "assettocorsa.exe"))
