@@ -356,3 +356,30 @@ it("filters CSP controls and stages defaults without saving", async () => {
     },
   });
 });
+it("stages a 5700G profile and round trips a custom profile without writing to the game", async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k),
+    setItem: (k: string, v: string) => storage.set(k, v),
+  });
+  try {
+    vi.mocked(invoke).mockResolvedValue({
+      file: "video.ini",
+      values: { "VIDEO.WIDTH": "1280", "VIDEO.HEIGHT": "720", "VIDEO.FPS_CAP_MS": "0" },
+      revision: "v",
+      writable: true,
+    });
+    const user = open(<Settings />);
+    await user.click(screen.getByText("Video"));
+    await user.click(await screen.findByText("Save as custom"));
+    await user.click(screen.getByText("Ryzen 5700G"));
+    expect(screen.getByLabelText("Resolution")).toHaveValue("1600×900");
+    expect(screen.getByLabelText("FPS limit")).toHaveValue("40");
+    await user.click(screen.getByText("Load custom"));
+    expect(screen.getByLabelText("Resolution")).toHaveValue("1280×720");
+    expect(screen.getByLabelText("FPS limit")).toHaveValue("0");
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

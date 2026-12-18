@@ -1,3 +1,4 @@
+import { VideoPresets } from "./VideoPresets";
 import { useState } from "react";
 type Values = Record<string, string>;
 export const resolutions = [
@@ -57,6 +58,7 @@ export function Video({
   const cap = Number(v["VIDEO.FPS_CAP_MS"]);
   const fps = cap ? Math.round(1000 / cap) : 0;
   const [custom, setCustom] = useState(!caps.includes(fps));
+  const [presetVersion, bump] = useState(0);
   function setFps(n: number) {
     change("VIDEO.FPS_CAP_MS", n === 0 ? "0" : (1000 / n).toFixed(6));
   }
@@ -80,6 +82,25 @@ export function Video({
   }
   return (
     <>
+      <VideoPresets
+        filters={filters}
+        values={{
+          "CM_LINUX.SCALER": "stretch",
+          "CM_LINUX.WINDOW": "fullscreen",
+          "CM_LINUX.FILTER": "linear",
+          "CM_LINUX.REFRESH": "0",
+          ...v,
+        }}
+        stage={(edits) => {
+          bump((n) => n + 1);
+          for (const [k, val] of Object.entries(edits)) change(k, val);
+          if ("VIDEO.FPS_CAP_MS" in edits)
+            setCustom(
+              !caps.includes(Math.round(1000 / Number(edits["VIDEO.FPS_CAP_MS"] || 0))) &&
+                Number(edits["VIDEO.FPS_CAP_MS"]) > 0,
+            );
+        }}
+      />
       <h3>Display</h3>
       <div className="tuneGrid">
         <label>
@@ -124,6 +145,7 @@ export function Video({
               min={30}
               max={200}
               defaultValue={fps}
+              key={presetVersion}
               onChange={(e) => {
                 const n = e.target.valueAsNumber;
                 if (Number.isInteger(n) && n >= 30 && n <= 200) setFps(n);
