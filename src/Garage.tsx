@@ -1,3 +1,4 @@
+import { DriverProfile, readDriver } from "./DriverProfile";
 import { invoke } from "@tauri-apps/api/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, useRef } from "react";
@@ -426,6 +427,7 @@ export function Settings({ csp = false }: { csp?: boolean }) {
   return (
     <section className="garage">
       <h2>{csp ? "Custom Shaders Patch" : "Assetto Corsa settings"}</h2>
+      {!csp && <DriverProfile />}
       <div className="segmented">
         {Object.entries(tabs).map(([id, title]) => (
           <button key={id} aria-pressed={id === group} onClick={() => setGroup(id)}>
@@ -695,8 +697,9 @@ export function Online({
   const [server, setServer] = useState<Server>();
   const [car, setCar] = useState("");
   const [skin, setSkin] = useState("");
-  const [driver, setDriver] = useState("");
-  const [guid, setGuid] = useState("");
+  const [profile] = useState(readDriver);
+  const [driver, setDriver] = useState(profile.driver);
+  const [guid, setGuid] = useState(profile.guid);
   const [password, setPassword] = useState("");
   const [approve, setApprove] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -861,9 +864,10 @@ export function Online({
           {allowed && (
             <>
               <p>
-                Open the official launcher through Steam and leave it at the menu. Use the driver
-                name and SteamID64 of your own signed-in Steam account. Folder checks cannot verify
-                mod versions, entry lists or server checksums.
+                Start the launcher above and leave it idle. It can be minimized. Save your details
+                under Settings → Online driver. Use the driver name and SteamID64 of your own
+                signed-in Steam account. Folder checks cannot verify mod versions, entry lists or
+                server checksums.
               </p>
               <div className="tuneGrid">
                 <label>

@@ -105,9 +105,9 @@ export function Drive(props: Props) {
           Runtime 4.
         </p>
         <p>
-          Open Assetto Corsa from Steam and leave the official launcher idle. Start with a saved
-          vanilla Practice using one car and a default layout. Never choose a race in the launcher
-          while Drive is active.
+          Use Start AC launcher above and minimize it once idle. Start with a saved vanilla Practice
+          using one car and a default layout. Never choose a race in the launcher while Drive is
+          active.
         </p>
       </details>
       {!props.confirmed && (

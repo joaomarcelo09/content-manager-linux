@@ -156,3 +156,52 @@ it("warns that Real Penalty can run server code before enabling it", async () =>
   await user.click(screen.getByText("Cancel"));
   expect(invoke).toHaveBeenCalledTimes(2);
 });
+it("saves a local driver and pre-fills online entry without saving passwords", async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+  });
+  try {
+    const { DriverProfile } = await import("./DriverProfile");
+    const user = open(<DriverProfile />);
+    await user.type(screen.getByLabelText("Driver name"), "Example");
+    await user.type(screen.getByLabelText("SteamID64"), "76560000000000000");
+    await user.click(screen.getByText("Save driver"));
+    expect(JSON.parse([...store.values()][0])).toEqual({
+      driver: "Example",
+      guid: "76560000000000000",
+    });
+    cleanup();
+    vi.mocked(invoke).mockResolvedValueOnce({
+      name: "Test",
+      cars: ["mx5"],
+      track: "drift",
+      installed: true,
+      build: 0,
+      localBuild: 0,
+      pickup: true,
+      password: true,
+    });
+    open(
+      <Online
+        initial={link}
+        library={{ cars: [car], tracks: [], warnings: [] }}
+        generation={1}
+        confirmed
+        mods={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByText("Check server"));
+    expect(await screen.findByLabelText("Driver name")).toHaveValue("Example");
+    expect(screen.getByLabelText("SteamID64")).toHaveValue("76560000000000000");
+    expect(screen.getByLabelText("Server password")).toHaveValue("");
+    cleanup();
+    open(<DriverProfile />);
+    await user.click(screen.getByText("Forget driver"));
+    expect(store.size).toBe(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

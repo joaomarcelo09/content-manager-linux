@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -106,6 +107,31 @@ function countLabel(count: number, label: string) {
   return `${count} ${label}${count === 1 ? "" : "s"}`;
 }
 
+function Launcher() {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <div>
+      <button
+        className="secondary"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            setNote(await invoke<string>("practice", { action: { action: "startLauncher" } }));
+          } catch (e) {
+            setNote(typeof e === "string" ? e : "Could not start Assetto Corsa.");
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Start AC launcher
+      </button>
+      {note && <p role="status">{note}</p>}
+    </div>
+  );
+}
 function Library() {
   const [page, setPage] = useState("Drive");
   const [initial, setInitial] = useState("");
@@ -255,6 +281,7 @@ function Library() {
           ))}
         </nav>
       )}
+      {data.setup?.readiness.confirmed && (page === "Drive" || page === "Online") && <Launcher />}
       <div hidden={page !== "Drive" && !!data.setup?.readiness.confirmed}>{panel}</div>
       {page === "Online" && index && (
         <Online
@@ -328,12 +355,36 @@ function Library() {
 
 export default function App() {
   const main = useKeyboardFocus();
+  const [fullscreen, setFullscreen] = useState(true);
+  const [windowError, setWindowError] = useState(false);
+  function toggle() {
+    void invoke<boolean>("practice", { action: { action: "toggleFullscreen" } })
+      .then((value) => {
+        setFullscreen(value);
+        setWindowError(false);
+      })
+      .catch(() => setWindowError(true));
+  }
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "F11") {
+        e.preventDefault();
+        if (!e.repeat) toggle();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   return (
     <>
       <header>
         <div className="wrap">
           <span className="brand">Content Manager Linux</span>
           <span className="mode">Assetto Corsa</span>
+          <button className="secondary" aria-keyshortcuts="F11" tabIndex={-1} onClick={toggle}>
+            {fullscreen ? "Exit fullscreen" : "Fullscreen"} · F11
+          </button>
+          {windowError && <span role="alert">Could not switch fullscreen.</span>}
         </div>
       </header>
       <main ref={main} className="wrap">

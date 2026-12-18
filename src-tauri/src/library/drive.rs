@@ -24,6 +24,8 @@ const STALE: &str = "The selection or configuration changed. Refresh the library
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum Action {
     Invitation,
+    ToggleFullscreen,
+    StartLauncher,
     Server {
         generation: u32,
         link: String,
@@ -392,7 +394,43 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
     }
     let store = Store::open(setup.locations.state.join("practice-244210"), target)?;
     let (generation, selection, token, without_csp) = match action {
-        Action::Invitation | Action::Open { .. } => return Err(STALE.into()),
+        Action::Invitation | Action::ToggleFullscreen | Action::Open { .. } => {
+            return Err(STALE.into())
+        }
+        Action::StartLauncher => {
+            store.acquire()?;
+            ensure(
+                !busy_process()?
+                    && store
+                        .record()?
+                        .is_none_or(|r| matches!(r.phase.as_str(), "restored" | "kept")),
+                "Finish the current session or recovery first.",
+            )?;
+            if processes()?
+                .iter()
+                .any(|(_, name)| matches!(name.as_str(), "assettocorsa.ex" | "assettocorsa.exe"))
+            {
+                return Ok(json!(
+                    "Launcher already open. Leave it idle and minimize it when ready."
+                ));
+            }
+            direct(&route.proton)?;
+            direct(&route.client)?;
+            direct(&route.game.join("AssettoCorsa.exe"))?;
+            let mut child = Command::new("/usr/bin/steam")
+                .args(["-applaunch", "244210"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|_| SERVICE)?;
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(json!(
+                "Steam startup requested. Wait for the main menu, then minimize the launcher."
+            ));
+        }
         Action::Mods { request } => return mods::run(request, &route.game, &store),
         Action::Server { generation, link } => {
             let snapshot = lib.snapshot(generation).map_err(|_| STALE)?;
@@ -520,7 +558,18 @@ fn dispatch(
     Ok(json!({"key":key,"phase":"dispatched"}))
 }
 #[tauri::command]
-pub(crate) async fn practice(library: tauri::State<'_, Library>, action: Action) -> Result<Value> {
+pub(crate) async fn practice(
+    window: tauri::WebviewWindow,
+    library: tauri::State<'_, Library>,
+    action: Action,
+) -> Result<Value> {
+    if matches!(action, Action::ToggleFullscreen) {
+        let current = window.is_fullscreen().map_err(|_| "Window unavailable.")?;
+        window
+            .set_fullscreen(!current)
+            .map_err(|_| "Could not switch fullscreen.")?;
+        return Ok(json!(!current));
+    }
     let service = library.inner().clone();
     tauri::async_runtime::spawn_blocking(move || execute(service, action))
         .await
