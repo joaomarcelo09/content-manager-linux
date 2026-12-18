@@ -447,7 +447,7 @@ type Plan = {
 };
 type Mods = {
   mapping?: "stock" | "patched" | "pending" | null;
-  initFailed?: boolean;
+  startup?: "outdated" | "failed" | null;
   build: number;
   archives: string[];
   writable: boolean;
@@ -489,10 +489,15 @@ export function ModsPanel() {
                 ? "CSP build " + data.build + " detected"
                 : "No active CSP installation detected"}
             </p>
-            {data.build === 3465 && data.initFailed && (
+            {data.build === 3465 && data.startup === "outdated" && (
+              <p role="status">
+                The CSP log predates your mapping change. Try offline Practice through Drive, then
+                select Refresh packages to check the new log.
+              </p>
+            )}
+            {data.build === 3465 && data.startup === "failed" && (
               <p role="alert">
-                The last CSP log reports a startup failure under Wine. Check the error dialog for
-                missing symbols such as INIReader::cache.
+                CSP failed to start under Wine. Check the in-game error dialog for the exact cause.
               </p>
             )}
             {data.mapping && (

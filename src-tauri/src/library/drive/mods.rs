@@ -301,7 +301,7 @@ fn mapping(game: &Path, state: &Path, change: Option<bool>) -> Result<&'static s
 }
 
 // CSP logs can contain private session details. Return only a fixed diagnostic.
-fn init_failed(target: &Path) -> Option<bool> {
+fn startup_status(target: &Path, game: &Path) -> Option<&'static str> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = target
         .parent()?
@@ -317,13 +317,19 @@ fn init_failed(target: &Path) -> Option<bool> {
     if !meta.is_file() {
         return None;
     }
+    let mapping = game.join("extension/config/data_alt_mapping.ini");
+    direct(&mapping).ok()?;
+    if mapping.metadata().ok()?.modified().ok()? > meta.modified().ok()? {
+        return Some("outdated");
+    }
     f.seek(std::io::SeekFrom::Start(meta.len().saturating_sub(8192)))
         .ok()?;
     let mut tail = Vec::new();
     f.take(8192).read_to_end(&mut tail).ok()?;
     let text = String::from_utf8_lossy(&tail);
     let (_, last) = text.rsplit_once("CSP v0.2.11 b3465, enabled")?;
-    Some(last.contains("Running with Wine") && last.contains("Failed to initialize"))
+    (last.contains("Running with Wine") && last.contains("Failed to initialize"))
+        .then_some("failed")
 }
 pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Value> {
     guard.acquire()?;
@@ -362,7 +368,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
             packages.push(json!({"title":p.title,"key":key,"enabled":enabled,"conflict":flags.is_err(),"partial":partial}));
         }
         return Ok(
-            json!({"archives":names,"packages":packages,"build":build(game),"writable":closed()?,"mapping":mapping(game,&state,None).ok(),"initFailed":init_failed(&guard.target).unwrap_or(false)}),
+            json!({"archives":names,"packages":packages,"build":build(game),"writable":closed()?,"mapping":mapping(game,&state,None).ok(),"startup":startup_status(&guard.target,game)}),
         );
     }
     let write = !matches!(request, Operation::Inspect { .. });
@@ -481,9 +487,16 @@ mod tests {
         let header = "CSP v0.2.11 b3465, enabled";
         let failed = format!("{header}\nRunning with Wine\nFailed to initialize");
         fs::write(&log, format!("{}{failed}", " ".repeat(1048576))).unwrap();
-        assert_eq!(init_failed(&target), Some(true));
+        fs::create_dir_all(dir.join("extension/config")).unwrap();
+        let mapping = File::create(dir.join("extension/config/data_alt_mapping.ini")).unwrap();
+        let logged = log.metadata().unwrap().modified().unwrap();
+        let delta = std::time::Duration::from_secs(10);
+        mapping.set_modified(logged + delta).unwrap();
+        assert_eq!(startup_status(&target, &dir), Some("outdated"));
+        mapping.set_modified(logged - delta).unwrap();
+        assert_eq!(startup_status(&target, &dir), Some("failed"));
         fs::write(log, format!("{failed}\n{header}\nRunning with Wine")).unwrap();
-        assert_eq!(init_failed(&target), Some(false));
+        assert_eq!(startup_status(&target, &dir), None);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
