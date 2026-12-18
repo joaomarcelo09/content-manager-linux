@@ -136,3 +136,23 @@ it("identifies a missing LFM track separately from its standing layout", async (
   expect(screen.queryByText("Join server")).toBeNull();
   expect(invoke).toHaveBeenCalledOnce();
 });
+it("warns that Real Penalty can run server code before enabling it", async () => {
+  const name = "Real Penalty - App - v.1.05.01.zip";
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ archives: [name], packages: [], writable: true, build: 0 })
+    .mockResolvedValueOnce({
+      title: "Real Penalty 1.05.01",
+      files: 50,
+      roots: [],
+      size: 4101969,
+      penalty: true,
+      csp: false,
+      digest: "pinned",
+    });
+  const user = open(<ModsPanel />);
+  await user.selectOptions(await screen.findByRole("combobox", { name: "Package" }), name);
+  await user.click(screen.getByText("Inspect archive"));
+  expect(await screen.findByText(/lets servers supply compiled code/)).toBeVisible();
+  await user.click(screen.getByText("Cancel"));
+  expect(invoke).toHaveBeenCalledTimes(2);
+});

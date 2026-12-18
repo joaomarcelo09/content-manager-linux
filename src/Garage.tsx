@@ -443,6 +443,7 @@ type Plan = {
   files: number;
   roots: string[];
   csp: boolean;
+  penalty?: boolean;
   title: string;
 };
 type Mods = {
@@ -451,7 +452,15 @@ type Mods = {
   build: number;
   archives: string[];
   writable: boolean;
-  packages: { title: string; enabled: boolean; key: string; conflict: boolean; partial: boolean }[];
+  packages: {
+    penalty?: boolean;
+    active?: boolean;
+    title: string;
+    enabled: boolean;
+    key: string;
+    conflict: boolean;
+    partial: boolean;
+  }[];
 };
 function mod<T>(operation: string, extra: Record<string, unknown> = {}) {
   return call<T>({ action: "mods", request: { operation, ...extra } });
@@ -538,8 +547,8 @@ export function ModsPanel() {
             )}
             <p>
               Choose the official CSP release or a trusted ZIP or 7z in Downloads with content/cars
-              or content/tracks folders. Existing files are protected. Review each package before
-              enabling it.
+              or content/tracks folders. Real Penalty 1.05.01 from the author’s ZIP is also
+              supported. Existing files are protected. Review each package before enabling it.
             </p>
             <div className="tuneGrid">
               <label>
@@ -578,7 +587,15 @@ export function ModsPanel() {
                 <p>
                   {plan.files} entries · {(plan.size / 1048576).toFixed(1)} MiB extracted
                 </p>
-                <code>{plan.roots.join("\n")}</code>
+                {plan.penalty ? (
+                  <p className="warning">
+                    Installs Real Penalty and 22 icons, backs up python.ini and enables the app.
+                    This plugin lets servers supply compiled code that runs on your computer. Only
+                    join servers you trust.
+                  </p>
+                ) : (
+                  <code>{plan.roots.join("\n")}</code>
+                )}
                 {plan.csp && (
                   <p className="warning">
                     This installs third-party executable code in the game. Drive enables the Proton
@@ -607,6 +624,12 @@ export function ModsPanel() {
             {data.packages.map((p) => (
               <div className="toolbar package" key={p.key}>
                 <strong>{p.title}</strong>
+                {p.penalty && (
+                  <p>
+                    {p.active ? "Enabled in python.ini" : "Inactive"} · Servers can supply
+                    executable code. Only join trusted servers.
+                  </p>
+                )}
                 {p.conflict ? (
                   <p>External change detected. Review files before proceeding.</p>
                 ) : (
@@ -644,6 +667,7 @@ type Server = {
   installed: boolean;
   build: number;
   localBuild: number;
+  penaltyActive?: boolean;
   password: boolean;
   pickup: boolean;
   clients: number;
@@ -788,7 +812,15 @@ export function Online({
                 (server.localBuild ? "Detected " + server.localBuild : "Not detected")
               : "No minimum build advertised"}
           </p>
-          {(!server.installed || !!missing.length || needCsp) && (
+          {(lfm || server.penaltyActive) && (
+            <p>
+              Real Penalty ·{" "}
+              {server.penaltyActive
+                ? "Enabled in python.ini. Only join trusted servers. They can supply executable code."
+                : "Not detected as active. Check your event requirements before joining."}
+            </p>
+          )}
+          {(!server.installed || !!missing.length || needCsp || (lfm && !server.penaltyActive)) && (
             <button className="secondary" onClick={mods}>
               Manage required mods
             </button>

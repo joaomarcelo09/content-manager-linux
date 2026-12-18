@@ -1,7 +1,9 @@
+mod penalty;
 use super::{
     settings::closed,
     store::{self, direct, ensure, Result, Store},
 };
+pub(super) use penalty::active as penalty_active;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -143,7 +145,7 @@ fn allowed(root: &str, csp: bool) -> bool {
     let mut p = root.split('/');
     matches!((p.next(),p.next(),p.next(),p.next()),(Some("content"),Some("cars"|"tracks"),Some(id),None) if !id.is_empty()&&id.len()<=180&&!id.starts_with('.')&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_ .()".contains(&b)))
 }
-fn plan(archive: &mut ZipArchive<File>, csp: bool) -> Result<(Vec<String>, u64)> {
+fn plan(archive: &mut ZipArchive<impl Read + Seek>, csp: bool) -> Result<(Vec<String>, u64)> {
     ensure(archive.len() <= 40000, BAD)?;
     let mut paths = HashSet::new();
     let mut roots = BTreeSet::new();
@@ -234,7 +236,7 @@ fn plan(archive: &mut ZipArchive<File>, csp: bool) -> Result<(Vec<String>, u64)>
     }
     Ok((roots.into_iter().collect(), total))
 }
-fn extract(archive: &mut ZipArchive<File>, dir: &Path) -> Result<()> {
+fn extract(archive: &mut ZipArchive<impl Read + Seek>, dir: &Path) -> Result<()> {
     fs::create_dir(dir).map_err(|_| FAIL)?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|_| BAD)?;
@@ -338,7 +340,9 @@ pub(super) fn symbols_active(game: &Path, proton: &Path) -> Result<bool> {
     Ok(true)
 }
 fn location(game: &Path, p: &Package, root: &(String, u64, u64)) -> Result<bool> {
-    if p.key == SYMBOLS {
+    if p.key == penalty::HASH {
+        ensure(penalty::allowed(&root.0), FAIL)?;
+    } else if p.key == SYMBOLS {
         ensure(HELPER.iter().any(|(name, _)| *name == root.0), FAIL)?;
     } else {
         ensure(key_ok(&p.key) && allowed(&root.0, p.key == CSP), FAIL)?;
@@ -510,7 +514,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
             let partial = flags
                 .as_ref()
                 .is_ok_and(|f| !enabled && f.iter().any(|b| *b));
-            packages.push(json!({"title":p.title,"key":key,"enabled":enabled,"conflict":flags.is_err(),"partial":partial}));
+            packages.push(json!({"title":p.title,"penalty":key==penalty::HASH,"active":key==penalty::HASH && penalty_active(game,guard),"key":key,"enabled":enabled,"conflict":flags.is_err(),"partial":partial}));
         }
         return Ok(
             json!({"archives":names,"packages":packages,"build":build(game),"writable":closed()?,"mapping":if game.join("acs_publics.txt").exists(){None}else{mapping(game,&state,None).ok()},"startup":startup_status(&guard.target,game,None)}),
@@ -532,7 +536,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
             return Ok(Value::Null);
         }
         Operation::Toggle { key, enabled } => {
-            toggle(game, &record(&state, &key)?, enabled)?;
+            penalty::apply(game, guard, &record(&state, &key)?, enabled)?;
             return Ok(Value::Null);
         }
         Operation::Inspect { name } => (name, None),
@@ -578,9 +582,29 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
     if name.to_ascii_lowercase().ends_with(".7z") {
         file = seven_zip(file, &state)?;
     }
-    let mut archive = ZipArchive::new(file).map_err(|_| BAD)?;
-    let (roots, size) = plan(&mut archive, hash == CSP)?;
-    let title = if hash == CSP {
+    let rp = hash == penalty::HASH;
+    // Parse the executable add-on from an immutable, hash-checked snapshot.
+    trait ArchiveSource: Read + Seek {}
+    impl<T: Read + Seek> ArchiveSource for T {}
+    let source: Box<dyn ArchiveSource> = if rp {
+        let mut bytes = Vec::new();
+        file.take(1_637_135)
+            .read_to_end(&mut bytes)
+            .map_err(|_| BAD)?;
+        ensure(store::hash(&bytes) == penalty::HASH, BAD)?;
+        Box::new(std::io::Cursor::new(bytes))
+    } else {
+        Box::new(file)
+    };
+    let mut archive = ZipArchive::new(source).map_err(|_| BAD)?;
+    let (roots, size) = if rp {
+        penalty::plan(&mut archive)?
+    } else {
+        plan(&mut archive, hash == CSP)?
+    };
+    let title = if rp {
+        "Real Penalty 1.05.01".to_owned()
+    } else if hash == CSP {
         "Custom Shaders Patch 0.2.11".to_string()
     } else {
         name
@@ -590,7 +614,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
     }
     let Some(key) = expected else {
         return Ok(
-            json!({"title":title,"digest":hash,"roots":roots,"size":size,"files":archive.len(),"csp":hash==CSP}),
+            json!({"title":title,"digest":hash,"roots":roots,"size":size,"files":archive.len(),"csp":hash==CSP,"penalty":rp}),
         );
     };
     ensure(key == hash && key_ok(&key), FAIL)?;
@@ -618,7 +642,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
         0o600,
     )?;
     ensure(closed()?, "Close the game before enabling this package.")?;
-    toggle(game, &package, true)?;
+    penalty::apply(game, guard, &package, true)?;
     Ok(Value::Null)
 }
 

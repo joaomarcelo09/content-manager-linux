@@ -185,11 +185,16 @@ fn layout(index: &ContentIndex, server: &str) -> Option<(String, String)> {
     let first = matches.next()?;
     matches.next().is_none().then_some(first)
 }
-pub(super) fn describe(link: &str, index: &ContentIndex, route: &Route) -> Result<Value> {
+pub(super) fn describe(
+    link: &str,
+    index: &ContentIndex,
+    route: &Route,
+    guard: &Store,
+) -> Result<Value> {
     let (info, ip) = Info::fetch(link)?;
     let (track, build) = track_id(&info.track)?;
     Ok(
-        json!({"ip":ip,"http":info.cport,"name":info.name,"cars":info.cars,"track":track,"installed":layout(index,track).is_some(),"build":build,"localBuild":super::mods::build(&route.game),"password":info.pass,"pickup":info.pickup,"clients":info.clients,"capacity":info.maxclients,"fingerprint":info.fingerprint(ip)}),
+        json!({"penaltyActive":super::mods::penalty_active(&route.game,guard),"ip":ip,"http":info.cport,"name":info.name,"cars":info.cars,"track":track,"installed":layout(index,track).is_some(),"build":build,"localBuild":super::mods::build(&route.game),"password":info.pass,"pickup":info.pickup,"clients":info.clients,"capacity":info.maxclients,"fingerprint":info.fingerprint(ip)}),
     )
 }
 fn remote(bytes: &[u8], info: &Info, ip: Ipv4Addr, join: &Join) -> Result<Vec<u8>> {

@@ -397,7 +397,7 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
         Action::Server { generation, link } => {
             let snapshot = lib.snapshot(generation).map_err(|_| STALE)?;
             drop(desktop);
-            return online::describe(&link, &snapshot.index, &route);
+            return online::describe(&link, &snapshot.index, &route, &store);
         }
         Action::Join { generation, join } => {
             store.acquire()?;

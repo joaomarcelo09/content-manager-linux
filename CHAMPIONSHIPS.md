@@ -20,9 +20,15 @@ Open [LFM races](https://lowfuelmotorsport.com/racing/official) from Online. Sel
 
 Close the game and launcher first. Confirm the destination, open Mods and choose Download & inspect CSP. The app checks the official [CSP 0.2.11 archive](https://acstuff.club/patch/) against a pinned SHA-256 digest. Review the package and choose Install & enable only if you trust the code. The app uses the dwrite override for its own simulator launches when CSP is detected. Global Steam options are unchanged.
 
-Alternatively put a trusted ZIP or 7z archive in ~/Downloads. The 7z importer uses /usr/bin/bsdtar from libarchive and accepts a single outer folder above content. It needs temporary space for the uncompressed files. Each car or track must be a new folder under content/cars or content/tracks containing a KN5 model. Scripted mods, arbitrary DLLs, overlays, RAR and replacement of existing folders are unsupported. Package moves are reversible. Disable parks the managed roots in .cm-addons inside the game installation. Enable moves them back. A changed folder identity or a name collision blocks the move. The installer retains disabled files and the downloaded patch archive. It does not manage an existing third-party installation.
+Alternatively put a trusted ZIP or 7z archive in ~/Downloads. The 7z importer uses /usr/bin/bsdtar from libarchive and accepts a single outer folder above content. It needs temporary space for the uncompressed files. Each car or track must be a new folder under content/cars or content/tracks containing a KN5 model. Unrecognized scripted mods, arbitrary DLLs, overlays, RAR and replacement of existing folders are unsupported. Package moves are reversible. Disable parks the managed roots in .cm-addons inside the game installation. Enable moves them back. A changed folder identity or a name collision blocks the move. The installer retains disabled files and the downloaded patch archive. It does not manage an existing third-party installation.
 
 The CSP panel edits BASIC.ENABLED in the installed WeatherFX, Lighting FX, Grass FX, Extra FX and Graphics Adjustments configuration files. Per-user CSP overrides may take precedence.
+
+### Real Penalty
+
+The installer recognizes the exact [Real Penalty 1.05.01 client ZIP](https://www.patreon.com/DavideBolognesi/posts/real-penalty-app-92150073?l=en-GB) by SHA-256. In Mods, select the downloaded archive and choose **Inspect archive**. Read the warning before installation. The app allows servers to provide compiled code to execute on your computer. Enable it only for servers you trust.
+
+Close the game and launcher before installing or toggling the package. The installer backs up `cfg/python.ini` under `practice-244210/real-penalty` before changes. It manages the Python app directory and 22 icons. Online displays local activation when detected. Server acceptance must be checked in game. After connecting to a trusted server using this plugin, open **Real Penalty - Settings** in the right sidebar. If disconnected, save `logs/py_log.txt` and any logs in `apps/python/RealPenalty/logs` before trying again.
 
 ### CSP startup errors under Wine
 
