@@ -8,7 +8,7 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, String>;
-const CONFLICT:&str="Configuration changed or redirected. No overwrite allowed. Keep your backup and review race.ini.";
+const CONFLICT:&str="Configuration changed or redirected. No overwrite allowed. Keep your backup and review the affected settings file.";
 const BROKEN: &str =
     "Practice backup missing or damaged. Check the private practice directory before continuing.";
 pub const BUSY: &str = "Another Practice operation is active. Wait for the simulator to exit.";
@@ -17,7 +17,9 @@ trait Disk<T> {
 }
 impl<T> Disk<T> for io::Result<T> {
     fn disk(self) -> Result<T> {
-        self.map_err(|_| "Cannot access Practice files. Check permissions and free space.".into())
+        self.map_err(|_| {
+            "Cannot access configuration files. Check permissions and free space.".into()
+        })
     }
 }
 pub fn ensure(value: bool, msg: &str) -> Result<()> {
@@ -38,7 +40,7 @@ fn id(p: &Path) -> Result<[u64; 2]> {
     let m = p.metadata().disk()?;
     Ok([m.dev(), m.ino()])
 }
-fn hash(data: &[u8]) -> String {
+pub(super) fn hash(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -52,7 +54,7 @@ pub struct Stamp {
     modified: (i64, i64),
     digest: String,
 }
-fn read(path: &Path) -> Result<(Stamp, Vec<u8>)> {
+pub(super) fn read(path: &Path) -> Result<(Stamp, Vec<u8>)> {
     let parent = path.parent().ok_or(CONFLICT)?;
     let dir = id(parent)?;
     let file = OpenOptions::new()
@@ -102,7 +104,7 @@ fn effective_uid() -> u32 {
 fn effective_gid() -> u32 {
     unsafe { libc::getegid() }
 }
-fn write_new(p: &Path, data: &[u8], mode: u32) -> Result<()> {
+pub(super) fn write_new(p: &Path, data: &[u8], mode: u32) -> Result<()> {
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -128,6 +130,8 @@ pub struct Record {
     pub phase: String,
     pub label: String,
     pub restore: Option<Stamp>,
+    #[serde(default)]
+    pub online: bool,
 }
 pub struct Store {
     pub target: PathBuf,
@@ -201,12 +205,15 @@ impl Store {
         Ok(true)
     }
     fn stage(&self, data: &[u8], expected: &Stamp) -> Result<(PathBuf, Stamp)> {
+        self.stage_mode(data, expected, expected.mode)
+    }
+    fn stage_mode(&self, data: &[u8], expected: &Stamp, mode: u32) -> Result<(PathBuf, Stamp)> {
         let tmp = self.target.with_file_name(format!(".cm-{}", unique()?));
         ensure(id(tmp.parent().ok_or(CONFLICT)?)? == expected.dir, CONFLICT)?;
-        write_new(&tmp, data, expected.mode)?;
+        write_new(&tmp, data, mode)?;
         let (stamp, bytes) = read(&tmp)?;
         ensure(
-            bytes == data && stamp.dir == expected.dir && stamp.mode == expected.mode,
+            bytes == data && stamp.dir == expected.dir && stamp.mode == mode,
             CONFLICT,
         )?;
         Ok((tmp, stamp))
@@ -220,6 +227,12 @@ impl Store {
         ensure(self.snapshot()?.0 == *after, CONFLICT)
     }
     pub fn apply(&self, original: Stamp, data: &[u8], label: String) -> Result<Record> {
+        self.prepare(original, data, label, false)
+    }
+    pub fn apply_private(&self, original: Stamp, data: &[u8], label: String) -> Result<Record> {
+        self.prepare(original, data, label, true)
+    }
+    fn prepare(&self, original: Stamp, data: &[u8], label: String, online: bool) -> Result<Record> {
         if let Some(r) = self.record()? {
             ensure(
                 matches!(r.phase.as_str(), "kept" | "restored"),
@@ -233,7 +246,11 @@ impl Store {
         write_new(&backup, &b, 0o600)?;
         File::open(&self.dir).disk()?.sync_all().disk()?;
         ensure(read(&backup)?.1 == b, BROKEN)?;
-        let (tmp, applied) = self.stage(data, &original)?;
+        let (tmp, applied) = if online {
+            self.stage_mode(data, &original, 0o600)?
+        } else {
+            self.stage(data, &original)?
+        };
         let r = Record {
             key,
             original,
@@ -241,6 +258,7 @@ impl Store {
             phase: "prepared".into(),
             label,
             restore: None,
+            online,
         };
         self.save(&r)?;
         self.commit(&tmp, &r.original, &r.applied)?;
@@ -250,7 +268,7 @@ impl Store {
         if self.check(r)? {
             if restore {
                 let data = self.backup(r)?;
-                let (tmp, after) = self.stage(&data, &r.applied)?;
+                let (tmp, after) = self.stage_mode(&data, &r.applied, r.original.mode)?;
                 r.restore = Some(after.clone());
                 self.save(r)?;
                 self.commit(&tmp, &r.applied, &after)?;
@@ -303,6 +321,23 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn online_secrets_are_private_and_never_in_the_journal() {
+        fixture(|s| {
+            let original = s.snapshot().unwrap().0;
+            let mut r = s
+                .apply_private(original, b"PASSWORD=temporary-secret", "Online".into())
+                .unwrap();
+            assert_eq!(s.snapshot().unwrap().0.mode, 0o600);
+            assert!(!fs::read_to_string(s.journal())
+                .unwrap()
+                .contains("temporary-secret"));
+            s.finish(&mut r, true).unwrap();
+            let (stamp, bytes) = s.snapshot().unwrap();
+            assert_eq!(stamp.mode, 0o640);
+            assert_eq!(bytes, b"prior");
+        })
+    }
+    #[test]
     fn interrupted_apply_restore_and_lock() {
         fixture(|s| {
             s.acquire().unwrap();
@@ -347,6 +382,7 @@ mod tests {
                 phase: "prepared".into(),
                 label: "test".into(),
                 restore: None,
+                online: false,
             };
             s.save(&r).unwrap();
             assert!(!s.check(&s.record().unwrap().unwrap()).unwrap());

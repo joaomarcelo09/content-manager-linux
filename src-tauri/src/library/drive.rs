@@ -1,3 +1,6 @@
+mod mods;
+mod online;
+mod settings;
 mod store;
 use super::{Library, Phase};
 use cm_domain::practice::Selection;
@@ -20,6 +23,25 @@ const STALE: &str = "The selection or configuration changed. Refresh the library
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum Action {
+    Invitation,
+    Server {
+        generation: u32,
+        link: String,
+    },
+    Join {
+        generation: u32,
+        join: online::Join,
+    },
+    Mods {
+        request: mods::Operation,
+    },
+    Open {
+        page: String,
+    },
+    Settings {
+        group: settings::Group,
+        request: settings::Operation,
+    },
     Status,
     Preview {
         generation: u32,
@@ -66,6 +88,10 @@ impl Route {
     }
     fn ready(&self, s: &Selection) -> Result<()> {
         let content = self.game.join("content");
+        let mut ui = content.join("tracks").join(&s.track).join("ui");
+        if s.layout != "Default" && !s.layout.is_empty() {
+            ui.push(&s.layout);
+        }
         for path in [
             &self.game.join("acs.exe"),
             &self.client,
@@ -75,10 +101,7 @@ impl Route {
                 .join(&s.car)
                 .join("skins")
                 .join(&s.skin),
-            &content
-                .join("tracks")
-                .join(&s.track)
-                .join("ui/ui_track.json"),
+            &ui.join("ui_track.json"),
             &content.join("weather").join(&s.weather).join("weather.ini"),
         ] {
             direct(path)?;
@@ -211,7 +234,7 @@ fn status(store: &Store) -> Result<Value> {
         None
     };
     Ok(
-        json!({"phase":phase,"key":r.key,"label":r.label,"active":active,"conflict":conflict,"target":store.target,"directory":store.directory()}),
+        json!({"online":r.online,"phase":phase,"key":r.key,"label":r.label,"active":active,"conflict":conflict,"target":store.target,"directory":store.directory()}),
     )
 }
 
@@ -220,7 +243,7 @@ fn finish(store: &Store, key: &str, restore: bool) -> Result<Value> {
     ensure(!busy_process()?, BUSY)?;
     let mut r = store.record()?.ok_or(STALE)?;
     ensure(
-        r.key == key && r.phase != "restored" && (restore || r.phase == "exited"),
+        r.key == key && r.phase != "restored" && (restore || (!r.online && r.phase == "exited")),
         STALE,
     )?;
     store.finish(&mut r, restore)?;
@@ -241,6 +264,13 @@ fn observe(store: Store, mut r: Record, mut child: std::process::Child) {
                 let success = result.ok().flatten().map(|code| code.success());
                 r.phase = observation.finish(success, running).into();
                 let _ = store.save(&r);
+                if r.online
+                    && running == Some(false)
+                    && success.is_some()
+                    && busy_process() == Ok(false)
+                {
+                    let _ = store.finish(&mut r, true);
+                }
                 break;
             }
         }
@@ -276,6 +306,43 @@ impl Observation {
 
 fn execute(lib: Library, action: Action) -> Result<Value> {
     ensure(!cfg!(feature = "synthetic-library"), SETUP)?;
+    if matches!(action, Action::Invitation) {
+        return Ok(json!(online::initial()));
+    }
+    if let Action::Open { page } = action {
+        let mut cmd = match page.as_str() {
+            "wheel" => Command::new("/usr/bin/oversteer"),
+            "sync"
+                if std::path::Path::new("/usr/bin/flatpak").is_file()
+                    && Command::new("/usr/bin/flatpak")
+                        .args(["info", "com.lowfuelmotorsport.LFMApp"])
+                        .output()
+                        .is_ok_and(|o| o.status.success()) =>
+            {
+                let mut c = Command::new("/usr/bin/flatpak");
+                c.args(["run", "com.lowfuelmotorsport.LFMApp"]);
+                c
+            }
+            "races" | "sync" | "guide" => {
+                let mut c = Command::new("/usr/bin/xdg-open");
+                c.arg(match page.as_str(){
+           "races"=>"https://lowfuelmotorsport.com/racing/official",
+           "sync"=>"https://flathub.org/en/apps/com.lowfuelmotorsport.LFMApp",
+           _=>"https://support.lowfuelmotorsport.com/hc/lfm/en/articles/join-your-lfm-race-in-acc-assetto-corsa-or-lmu"});
+                c
+            }
+            _ => return Err(STALE.into()),
+        };
+        let mut child = cmd
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "Could not open application.")?;
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
+        return Ok(Value::Null);
+    }
     let route = Route::new()?;
     let mut desktop = lib.desktop.lock().map_err(|_| BUSY)?;
     lib.sync(&mut desktop).map_err(|_| SETUP)?;
@@ -288,11 +355,29 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
         .steam
         .join("steamapps/compatdata/244210/pfx/drive_c/users/steamuser")
         .join("Documents/Assetto Corsa/cfg/race.ini");
-    if !matches!(action, Action::Status) {
+    if !matches!(action, Action::Status | Action::Server { .. }) {
         ensure(setup.confirmed_directory(target.parent().ok_or(SETUP)?), "Confirm the current destination in setup first. If it changed, rediscover the installation.")?;
     }
     let store = Store::open(setup.locations.state.join("practice-244210"), target)?;
     let (generation, selection, token) = match action {
+        Action::Invitation | Action::Open { .. } => return Err(STALE.into()),
+        Action::Mods { request } => return mods::run(request, &route.game, &store),
+        Action::Server { generation, link } => {
+            let snapshot = lib.snapshot(generation).map_err(|_| STALE)?;
+            drop(desktop);
+            return online::describe(&link, &snapshot.index, &route);
+        }
+        Action::Join { generation, join } => {
+            store.acquire()?;
+            let session = lib.session.lock().map_err(|_| BUSY)?;
+            ensure(session.summary.phase == Phase::Ready, STALE)?;
+            let snapshot = session.snapshot(generation).map_err(|_| STALE)?;
+            let r = online::prepare(join, &snapshot.index, &route, &store)?;
+            return dispatch(&route, store, r);
+        }
+        Action::Settings { group, request } => {
+            return settings::run(group, request, &store, &route.game)
+        }
         Action::Status => return status(&store),
         Action::Restore { key } => return finish(&store, &key, true),
         Action::Keep { key } => return finish(&store, &key, false),
@@ -329,19 +414,34 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
         "{} / {} · {} (Default) · {} min · {}",
         selection.car, selection.skin, selection.track, selection.minutes, selection.weather
     );
-    let mut r = store.apply(stamp, &data, label)?;
+    let r = store.apply(stamp, &data, label)?;
+    dispatch(&route, store, r)
+}
+fn dispatch(route: &Route, store: Store, mut r: Record) -> Result<Value> {
     let key = r.key.clone();
     if game_running()? || !store.check(&r)? {
         return Err(BUSY.into());
     }
-    let child = route
-        .command()
+    let mut command = route.command();
+    if mods::build(&route.game) > 0 {
+        command
+            .arg("/usr/bin/env")
+            .arg("WINEDLLOVERRIDES=dwrite=n,b");
+    }
+    let child = match command
         .arg(&route.proton)
         .arg("runinprefix")
         .arg(route.game.join("acs.exe"))
         .stdout(Stdio::null())
         .spawn()
-        .map_err(|_| "Dispatch failed. Review recovery.")?;
+    {
+        Ok(child) => child,
+        Err(_) if r.online && busy_process() == Ok(false) => {
+            store.finish(&mut r, true)?;
+            return Err("Server dispatch failed. The original configuration was restored.".into());
+        }
+        Err(_) => return Err("Dispatch failed. Review recovery.".into()),
+    };
     r.phase = "dispatched".into();
     let _ = store.save(&r);
     thread::spawn(move || observe(store, r, child));

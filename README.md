@@ -8,6 +8,8 @@ offline. Use the setup panel to choose a candidate, check additional Steam libra
 or validate an absolute game folder. Browsing remains read-only. Drive can start a selected Practice
 and replace race.ini after review and confirmation. See [offline verification](LIBRARY-CHECKS.md) for isolated fixtures.
 
+See [Online racing, mods and wheel settings](CHAMPIONSHIPS.md) for championship invitations, CSP installation, force feedback and LUT import.
+
 ## Drive a Practice session
 
 This local build targets the verified native Steam installation under

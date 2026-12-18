@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Content Manager Linux (Drive)
+Comment=Manage Assetto Corsa, practice and join championship servers
+Exec=cm-practice %u
+Icon=cm-practice
+Terminal=false
+Categories=Game;SportsGame;
+MimeType=x-scheme-handler/acmanager;

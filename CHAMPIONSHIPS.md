@@ -1,0 +1,31 @@
+# Online racing and setup
+
+## Join from Discord
+
+Open a trusted `https://acstuff.ru/s/q:race/online/join?httpPort=…&ip=…` link. Allow the browser to open Content Manager Linux when the page requests `acmanager://`. The app opens a new Online window. Alternatively paste the HTTPS invitation in Online. This does not change the default browser. For a local installation use the user desktop file in `packaging/arch/cm-practice.desktop` with an absolute Exec path to the release binary and register it for `x-scheme-handler/acmanager`.
+
+1. Check server requests only the public /INFO endpoint. It exposes the client's IP. Server details use plain HTTP. Verify the host and event against the organizer's details.
+2. Review the car list, track layout and CSP requirement. Refresh the library after installing content. An installed folder does not prove that versions or checksums match. A detected patch build does not prove Proton loaded it.
+3. Confirm the game's configuration directory. Open the official launcher through Steam with the [Drive setup](README.md#drive-a-practice-session) and leave the launcher idle. Start from offline Practice without saved server credentials.
+4. Select the car you registered and a skin. Use your own SteamID64 and driver name. Enter a server-specific password only in the app if required. Invite credentials are ignored. Confirm the assigned split before selecting Join server.
+5. Verify the connection in the simulator. Process detection cannot prove admission. Exit normally and leave Content Manager running until recovery finishes. If interrupted, use Drive to restore the original configuration. Do not overwrite a conflicting edit.
+
+Online launch is experimental. It supports direct-join servers with a public IPv4 address and an HTTP port, using the installed vanilla launcher's REMOTE fields. It does not book a slot, provide an anti-cheat client, authenticate with a league or guarantee admission. The current app stores the temporary online race.ini with mode 0600 and restores the previous snapshot when the simulator exits and the file still matches. An interrupted launch can leave credentials in race.ini. Game, browser or Proton logs can retain connection information. Never share those files.
+
+## Championships
+
+Open [LFM races](https://lowfuelmotorsport.com/racing/official) from Online. Select the original Assetto Corsa, check the series' current requirements and register there. Use your assigned split's invitation. The [official joining instructions](https://support.lowfuelmotorsport.com/hc/lfm/en/articles/join-your-lfm-race-in-acc-assetto-corsa-or-lmu) distinguish practice servers from race servers. The [content guide](https://support.lowfuelmotorsport.com/hc/lfm/en/articles/install-the-cars-tracks-and-dlc-required-for-your-series) explains AC Sync. The AC Sync button opens the installed LFM Flatpak or its [verified listing](https://flathub.org/en/apps/com.lowfuelmotorsport.LFMApp). The app does not install Flatpak.
+
+## Mods
+
+Close the game and launcher first. Confirm the destination, open Mods and choose Download & inspect CSP. The app checks the official [CSP 0.2.11 archive](https://acstuff.club/patch/) against a pinned SHA-256 digest. Review the package and choose Install & enable only if you trust the code. The app uses the dwrite override for its own simulator launches when CSP is detected. Global Steam options are unchanged.
+
+Alternatively put a trusted ZIP in ~/Downloads. Each car or track must be a new folder under content/cars or content/tracks containing a KN5 model. Scripted mods, arbitrary DLLs, overlays, RAR, 7z and replacement of existing folders are unsupported. Package moves are reversible. Disable parks the managed roots in .cm-addons inside the game installation. Enable moves them back. A changed folder identity or a name collision blocks the move. The installer retains disabled files and the downloaded patch archive. It does not manage an existing third-party installation.
+
+The CSP panel edits BASIC.ENABLED in the installed WeatherFX, Lighting FX, Grass FX, Extra FX and Graphics Adjustments configuration files. Per-user CSP overrides may take precedence.
+
+## Settings
+
+Use the official launcher to map steering and pedals before tuning force feedback. The controls page shows the saved input method and axis assignment status. Use Oversteer for supported Linux device settings. Start with low force and test away from a rated session.
+
+Settings writes require the game and official launcher closed. Each page backs up its own INI and edits only the selected fields. Reload discards unsaved changes. Restore backup applies only when the file still matches the saved edit. The LUT importer accepts up to 128 KiB of input|output points with strictly increasing inputs from zero to one and non-decreasing outputs in the unit interval. It saves a separate content-addressed curve. Restoring the INI does not delete the imported file.

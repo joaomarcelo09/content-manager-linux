@@ -623,3 +623,131 @@ header {
   padding-block: 12px;
   margin-bottom: 16px;
 }
+.garage {
+  overflow-wrap: anywhere;
+}
+.garage p,
+.garage .toolbar,
+.garage .consent,
+.garage code,
+.garage fieldset,
+.garage .package,
+.garage .driveActions,
+.tuneGrid,
+.invite,
+.segmented {
+  margin-block: 16px;
+}
+.segmented {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.segmented button,
+.garage .secondary {
+  background: #272932;
+  color: #f3f4fa;
+  border: 1px solid #40434e;
+}
+.segmented button[aria-pressed="true"],
+.segmented button:hover,
+.garage .secondary:hover {
+  background: #ff754e;
+  color: #16171c;
+  border-color: transparent;
+}
+.pages {
+  border-bottom: 1px solid #383942;
+  padding-bottom: 16px;
+}
+.pages button {
+  min-width: 100px;
+}
+.garage fieldset {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.garage .package {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.garage code {
+  display: block;
+  background: #101115;
+  padding: 14px;
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow: auto;
+}
+.garage label {
+  display: block;
+  color: #d2d4de;
+  font-size: 0.9375rem;
+  min-width: 0;
+}
+.garage select,
+.garage input:not([type="checkbox"]) {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  background: #101115;
+  border: 1px solid #484b58;
+  border-radius: 7px;
+  margin-top: 7px;
+  padding: 10px;
+}
+.garage input[type="range"] {
+  padding: 0;
+  accent-color: var(--accent);
+  height: 28px;
+}
+.garage input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  vertical-align: middle;
+  accent-color: var(--accent);
+  margin-right: 10px;
+}
+.garage output {
+  float: right;
+  color: #ff966f;
+  font-variant-numeric: tabular-nums;
+}
+.garage figure {
+  max-width: 520px;
+  margin: 12px 0;
+  background: #101115;
+  padding: 14px;
+  border-radius: 8px;
+}
+.garage figcaption {
+  color: #bbbcc9;
+  font-size: 0.825rem;
+}
+.garage button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.garage :focus-visible,
+.segmented :focus-visible {
+  outline: 3px solid white;
+  outline-offset: 3px;
+}
+.garage [role="alert"] {
+  color: #ffac98;
+}
+.tuneGrid,
+.invite {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  align-items: end;
+  gap: 20px;
+}
+@media (min-width: 720px) {
+  .invite {
+    grid-template-columns: 1fr auto;
+  }
+}

@@ -1,0 +1,472 @@
+use super::{
+    settings::closed,
+    store::{self, direct, ensure, Result, Store},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs::{self, File},
+    io::{Read, Seek},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use zip::ZipArchive;
+const CSP: &str = "0729ccaebb403a7a6d1c40516990da8116cb5f56eea4c1fe0bdd29863a5a6ffb";
+const BAD:&str="Choose a trusted ZIP containing content/cars/<id> or content/tracks/<id>. Unsafe paths, scripts, links, duplicates and oversized packages are blocked.";
+const FAIL:&str="Mod files changed, already exist or are inaccessible. Existing content will not be overwritten.";
+const DOWNLOAD:&str="Could not verify the official CSP 0.2.11 ZIP. Check the network or download it from acstuff.club.";
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum Operation {
+    List,
+    Inspect { name: String },
+    Install { name: String, digest: String },
+    Toggle { key: String, enabled: bool },
+}
+#[derive(Serialize, Deserialize)]
+struct Package {
+    title: String,
+    key: String,
+    roots: Vec<(String, u64, u64)>,
+}
+fn local(name: &str) -> Result<PathBuf> {
+    ensure(
+        name.len() <= 255
+            && !name.starts_with('.')
+            && !name.contains(['/', '\\'])
+            && name.to_ascii_lowercase().ends_with(".zip"),
+        BAD,
+    )?;
+    let p = downloads()?.join(name);
+    direct(&p)?;
+    ensure(p.is_file(), BAD)?;
+    Ok(p)
+}
+fn downloads() -> Result<PathBuf> {
+    Ok(PathBuf::from(std::env::var_os("HOME").ok_or(BAD)?).join("Downloads"))
+}
+fn digest(file: &mut File) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    let mut buffer = [0; 65536];
+    let mut len = 0u64;
+    loop {
+        let n = file.read(&mut buffer).map_err(|_| BAD)?;
+        if n == 0 {
+            break;
+        }
+        len += n as u64;
+        ensure(len <= 4_294_967_296, BAD)?;
+        h.update(&buffer[..n]);
+    }
+    ensure(len <= 4_294_967_296, BAD)?;
+    file.rewind().map_err(|_| BAD)?;
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+pub(super) fn build(game: &Path) -> u32 {
+    let manifest = game.join("extension/config/data_manifest.ini");
+    let dll = game.join("dwrite.dll");
+    if !dll.is_file() || direct(&dll).is_err() {
+        return 0;
+    }
+    let Ok((_, b)) = store::read(&manifest) else {
+        return 0;
+    };
+    String::from_utf8_lossy(&b)
+        .lines()
+        .find_map(|l| l.strip_prefix("SHADERS_PATCH_BUILD=")?.trim().parse().ok())
+        .unwrap_or_default()
+}
+fn allowed(root: &str, csp: bool) -> bool {
+    if csp {
+        return matches!(root, "dwrite.dll" | "extension");
+    }
+    let mut p = root.split('/');
+    matches!((p.next(),p.next(),p.next(),p.next()),(Some("content"),Some("cars"|"tracks"),Some(id),None) if !id.is_empty()&&id.len()<=180&&!id.starts_with('.')&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_ .()".contains(&b)))
+}
+fn plan(archive: &mut ZipArchive<File>, csp: bool) -> Result<(Vec<String>, u64)> {
+    ensure(archive.len() <= 40000, BAD)?;
+    let mut paths = HashSet::new();
+    let mut roots = BTreeSet::new();
+    let mut total = 0u64;
+    for i in 0..archive.len() {
+        let f = archive.by_index(i).map_err(|_| BAD)?;
+        let name = f.name().trim_end_matches('/');
+        ensure(
+            name.len() <= 512
+                && f.enclosed_name().is_some()
+                && !name.contains(['\\', ':'])
+                && !name.chars().any(char::is_control)
+                && name
+                    .split('/')
+                    .all(|s| !s.is_empty() && !s.starts_with('.') && !s.ends_with(['.', ' ']))
+                && paths.insert(name.to_ascii_lowercase())
+                && f.unix_mode()
+                    .is_none_or(|m| matches!(m & 0o170000, 0 | 0o100000 | 0o040000)),
+            BAD,
+        )?;
+        if f.is_dir() {
+            continue;
+        }
+        let root = name
+            .split('/')
+            .take(if csp { 1 } else { 3 })
+            .collect::<Vec<_>>()
+            .join("/");
+        ensure(allowed(&root, csp), BAD)?;
+        if !csp {
+            ensure(
+                name.len() > root.len()
+                    && matches!(
+                        name.rsplit('.')
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .as_str(),
+                        "kn5"
+                            | "ini"
+                            | "json"
+                            | "png"
+                            | "jpg"
+                            | "jpeg"
+                            | "dds"
+                            | "bmp"
+                            | "tga"
+                            | "webp"
+                            | "ai"
+                            | "aip"
+                            | "bank"
+                            | "txt"
+                            | "vao-patch"
+                            | "lut"
+                            | "acd"
+                            | "rto"
+                            | "csv"
+                            | "ksanim"
+                            | "ttf"
+                            | "ogg"
+                            | "wav"
+                            | "map"
+                            | "bin"
+                            | "kseditor"
+                            | "guid"
+                            | "knh"
+                            | "ksanim2"
+                    ),
+                BAD,
+            )?;
+        }
+        roots.insert(root);
+        total = total.checked_add(f.size()).ok_or(BAD)?;
+        ensure(total <= 8589934592, BAD)?;
+    }
+    ensure(!roots.is_empty() && roots.len() <= 128, BAD)?;
+    if !csp {
+        for root in &roots {
+            let prefix = format!("{}/", root.to_ascii_lowercase());
+            ensure(
+                paths
+                    .iter()
+                    .any(|p| p.starts_with(&prefix) && p.ends_with(".kn5")),
+                BAD,
+            )?;
+        }
+    }
+    Ok((roots.into_iter().collect(), total))
+}
+fn extract(archive: &mut ZipArchive<File>, dir: &Path) -> Result<()> {
+    fs::create_dir(dir).map_err(|_| FAIL)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|_| BAD)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let path = dir.join(entry.enclosed_name().ok_or(BAD)?);
+        let parent = path.parent().ok_or(BAD)?;
+        fs::create_dir_all(parent).map_err(|_| FAIL)?;
+        direct(parent)?;
+        let mut out = File::create_new(&path).map_err(|_| FAIL)?;
+        let size = entry.size();
+        ensure(
+            std::io::copy(&mut (&mut entry).take(size + 1), &mut out).map_err(|_| BAD)? == size,
+            BAD,
+        )?;
+        out.sync_all().map_err(|_| FAIL)?;
+    }
+    Ok(())
+}
+fn move_new(from: &Path, to: &Path) -> Result<()> {
+    use std::ffi::CString;
+    direct(from)?;
+    let parent = to.parent().ok_or(FAIL)?;
+    fs::create_dir_all(parent).map_err(|_| FAIL)?;
+    direct(parent)?;
+    let c = |p: &Path| CString::new(p.as_os_str().as_encoded_bytes()).map_err(|_| FAIL);
+    let a = c(from)?;
+    let b = c(to)?;
+    // SAFETY: both NUL-terminated path buffers live until renameat2 returns.
+    ensure(
+        unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                a.as_ptr(),
+                libc::AT_FDCWD,
+                b.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        } == 0,
+        FAIL,
+    )
+}
+fn key_ok(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+fn location(game: &Path, p: &Package, root: &(String, u64, u64)) -> Result<bool> {
+    ensure(key_ok(&p.key) && allowed(&root.0, p.key == CSP), FAIL)?;
+    let active = game.join(&root.0);
+    let disabled = game.join(".cm-addons").join(&p.key).join(&root.0);
+    let found = active.try_exists().map_err(|_| FAIL)?;
+    ensure(found != disabled.try_exists().map_err(|_| FAIL)?, FAIL)?;
+    let path = if found { active } else { disabled };
+    direct(&path)?;
+    let m = path.metadata().map_err(|_| FAIL)?;
+    ensure((m.dev(), m.ino()) == (root.1, root.2), FAIL)?;
+    Ok(found)
+}
+fn toggle(game: &Path, p: &Package, enable: bool) -> Result<()> {
+    let mut moves = vec![];
+    for root in &p.roots {
+        if location(game, p, root)? == enable {
+            continue;
+        }
+        let a = game.join(&root.0);
+        let b = game.join(".cm-addons").join(&p.key).join(&root.0);
+        moves.push(if enable { (b, a) } else { (a, b) });
+    }
+    if enable {
+        moves.reverse()
+    }
+    for (i, (from, to)) in moves.iter().enumerate() {
+        if let Err(e) = move_new(from, to) {
+            for (a, b) in moves[..i].iter().rev() {
+                let _ = move_new(b, a);
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+fn record(state: &Path, key: &str) -> Result<Package> {
+    ensure(key_ok(key), FAIL)?;
+    let p: Package = serde_json::from_slice(&store::read(&state.join(format!("{key}.json")))?.1)
+        .map_err(|_| FAIL)?;
+    ensure(p.key == key && !p.roots.is_empty(), FAIL)?;
+    Ok(p)
+}
+pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Value> {
+    guard.acquire()?;
+    let state = guard.directory().join("addons");
+    fs::create_dir_all(&state).map_err(|_| FAIL)?;
+    direct(&state)?;
+    if matches!(request, Operation::List) {
+        let mut names = vec![];
+        let mut packages = vec![];
+        if let Ok(files) = fs::read_dir(downloads()?) {
+            for f in files.flatten() {
+                let name = f.file_name().to_string_lossy().into_owned();
+                if name.to_ascii_lowercase().ends_with(".zip")
+                    && f.file_type().is_ok_and(|t| t.is_file())
+                {
+                    names.push(name)
+                }
+            }
+        }
+        names.sort();
+        for entry in fs::read_dir(&state).map_err(|_| FAIL)?.flatten() {
+            let file = entry.file_name();
+            let Some(key) = file.to_str().and_then(|f| f.strip_suffix(".json")) else {
+                continue;
+            };
+            let p = record(&state, key)?;
+            let flags = p
+                .roots
+                .iter()
+                .map(|r| location(game, &p, r))
+                .collect::<Result<Vec<_>>>();
+            let enabled = flags.as_ref().is_ok_and(|f| f.iter().all(|b| *b));
+            let partial = flags
+                .as_ref()
+                .is_ok_and(|f| !enabled && f.iter().any(|b| *b));
+            packages.push(json!({"title":p.title,"key":key,"enabled":enabled,"conflict":flags.is_err(),"partial":partial}));
+        }
+        return Ok(
+            json!({"archives":names,"packages":packages,"build":build(game),"writable":closed()?}),
+        );
+    }
+    let write = !matches!(request, Operation::Inspect { .. });
+    if write {
+        ensure(
+            closed()?
+                && guard
+                    .record()?
+                    .is_none_or(|r| matches!(r.phase.as_str(), "restored" | "kept")),
+            "Close Assetto Corsa and its launcher and resolve any pending session first.",
+        )?;
+    }
+    let (name, expected) = match request {
+        Operation::Toggle { key, enabled } => {
+            toggle(game, &record(&state, &key)?, enabled)?;
+            return Ok(Value::Null);
+        }
+        Operation::Inspect { name } => (name, None),
+        Operation::Install { name, digest } => (name, Some(digest)),
+        _ => return Err(BAD.into()),
+    };
+    let mut file = if name == "official-csp" {
+        let cached = state.join("csp-0.2.11.zip");
+        if !cached.try_exists().map_err(|_| DOWNLOAD)? {
+            let tmp = state.join(format!("download-{}", std::process::id()));
+            let result = Command::new("/usr/bin/curl")
+                .args([
+                    "-q",
+                    "-fsSL",
+                    "--proto",
+                    "=https",
+                    "--max-time",
+                    "150",
+                    "--max-filesize",
+                    "190000000",
+                    "--output",
+                    "-",
+                    "https://acstuff.club/patch/?get=0.2.11",
+                ])
+                .stdout(File::create_new(&tmp).map_err(|_| DOWNLOAD)?)
+                .stderr(std::process::Stdio::null())
+                .status();
+            if !result.is_ok_and(|r| r.success())
+                || digest(&mut File::open(&tmp).map_err(|_| DOWNLOAD)?)? != CSP
+            {
+                let _ = fs::remove_file(tmp);
+                return Err(DOWNLOAD.into());
+            }
+            move_new(&tmp, &cached)?;
+        }
+        direct(&cached)?;
+        File::open(cached).map_err(|_| DOWNLOAD)?
+    } else {
+        File::open(local(&name)?).map_err(|_| BAD)?
+    };
+    let hash = digest(&mut file)?;
+    ensure(name != "official-csp" || hash == CSP, DOWNLOAD)?;
+    let mut archive = ZipArchive::new(file).map_err(|_| BAD)?;
+    let (roots, size) = plan(&mut archive, hash == CSP)?;
+    let title = if hash == CSP {
+        "Custom Shaders Patch 0.2.11".to_string()
+    } else {
+        name
+    };
+    for root in &roots {
+        ensure(!game.join(root).try_exists().map_err(|_| FAIL)?, FAIL)?
+    }
+    let Some(key) = expected else {
+        return Ok(
+            json!({"title":title,"digest":hash,"roots":roots,"size":size,"files":archive.len(),"csp":hash==CSP}),
+        );
+    };
+    ensure(key == hash && key_ok(&key), FAIL)?;
+    let holding = game.join(".cm-addons");
+    fs::create_dir_all(&holding).map_err(|_| FAIL)?;
+    direct(&holding)?;
+    let dir = holding.join(&key);
+    ensure(!dir.try_exists().map_err(|_| FAIL)?, FAIL)?;
+    if let Err(e) = extract(&mut archive, &dir) {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    let mut package = Package {
+        title,
+        key,
+        roots: vec![],
+    };
+    for root in roots {
+        let m = dir.join(&root).metadata().map_err(|_| FAIL)?;
+        package.roots.push((root, m.dev(), m.ino()));
+    }
+    store::write_new(
+        &state.join(format!("{hash}.json")),
+        &serde_json::to_vec(&package).map_err(|_| FAIL)?,
+        0o600,
+    )?;
+    ensure(closed()?, "Close the game before enabling this package.")?;
+    toggle(game, &package, true)?;
+    Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn package_scope() {
+        for name in [
+            "content/tracks/..",
+            "extension",
+            "apps/python/example",
+            "content/cars/a/../b",
+            "dwrite.dll",
+        ] {
+            assert!(!allowed(name, false));
+        }
+        assert!(allowed("content/cars/gt-a", false));
+    }
+    #[test]
+    fn round_trip_in_disposable_game() {
+        let tmp = std::env::temp_dir().join(format!("cm-mod-{}", std::process::id()));
+        fs::create_dir(&tmp).unwrap();
+        let root = "content/tracks/test";
+        let key = "a".repeat(64);
+        let dir = tmp.join(".cm-addons").join(&key).join(root);
+        fs::create_dir_all(&dir).unwrap();
+        let m = dir.metadata().unwrap();
+        let p = Package {
+            title: "fixture".into(),
+            key,
+            roots: vec![(root.into(), m.dev(), m.ino())],
+        };
+        toggle(&tmp, &p, true).unwrap();
+        assert!(tmp.join(root).exists());
+        toggle(&tmp, &p, false).unwrap();
+        assert!(dir.exists());
+        fs::create_dir(tmp.join(root)).unwrap();
+        assert!(toggle(&tmp, &p, true).is_err());
+        fs::remove_dir_all(tmp).unwrap();
+    }
+    #[test]
+    #[ignore = "requires an explicitly supplied official archive"]
+    fn official_archive() {
+        let mut file = File::open(std::env::var_os("CM_CSP_TEST_ZIP").unwrap()).unwrap();
+        assert_eq!(digest(&mut file).unwrap(), CSP);
+        let mut zip = ZipArchive::new(file).unwrap();
+        let (roots, _) = plan(&mut zip, true).unwrap();
+        assert_eq!(roots, ["dwrite.dll", "extension"]);
+        let path = std::env::temp_dir().join(format!("cm-zip-{}", std::process::id()));
+        extract(&mut zip, &path).unwrap();
+        assert_eq!(build(&path), 3465);
+        for name in [
+            "weather_fx",
+            "lighting_fx",
+            "grass_fx",
+            "extra_fx",
+            "graphics_adjustments",
+        ] {
+            let bytes = fs::read(path.join(format!("extension/config/{name}.ini"))).unwrap();
+            let values =
+                super::super::settings::edit(&bytes, &["BASIC.ENABLED"], &Default::default())
+                    .unwrap()
+                    .0;
+            assert!(values.contains_key("BASIC.ENABLED"));
+        }
+        fs::remove_dir_all(path).unwrap();
+    }
+}

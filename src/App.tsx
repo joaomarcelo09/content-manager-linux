@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { SetupPanel } from "./SetupPanel";
+import { Settings, Online, ModsPanel, invite } from "./Garage";
 import { Drive } from "./Drive";
 import type { Choice } from "./ipc";
 import { Pair } from "./Picker";
@@ -106,6 +107,19 @@ function countLabel(count: number, label: string) {
 }
 
 function Library() {
+  const [page, setPage] = useState("Drive");
+  const [initial, setInitial] = useState("");
+  useEffect(() => {
+    if ("__TAURI_INTERNALS__" in window)
+      void invite()
+        .then((link) => {
+          if (link) {
+            setInitial(link);
+            setPage("Online");
+          }
+        })
+        .catch(() => {});
+  }, []);
   const [[car, skin], setCar] = useState<[Choice | undefined, Choice | undefined]>([
     undefined,
     undefined,
@@ -212,8 +226,8 @@ function Library() {
       <div className="toolbar intro">
         <div>
           <span className="eyebrow">Assetto Corsa / Local library</span>
-          <h1>Content selection</h1>
-          <p>Search by name or ID. Use ↑ ↓ to browse and Enter to select.</p>
+          <h1>{page === "Drive" ? "Content selection" : page}</h1>
+          {page === "Drive" && <p>Search by name or ID. Use ↑ ↓ to browse and Enter to select.</p>}
         </div>
         <button aria-disabled={pending} onClick={() => void act()}>
           {action}
@@ -232,41 +246,73 @@ function Library() {
         {phase === "failed" && "Scan failed. Check access to the installation and retry."}
         {!busy && phase !== "ready" && index && " Showing the last completed scan."}
       </div>
-      {panel}
-      {index && (
-        <>
-          {index.warnings.length > 0 && (
-            <details className="warning">
-              <summary>{countLabel(index.warnings.length, "library warning")}</summary>
-              <p>{index.warnings.map((w) => w.source + " · " + w.problem).join(", ")}</p>
-            </details>
-          )}
-          {!index.cars.length && !index.tracks.length && (
-            <p>Library empty. Refresh after adding local content.</p>
-          )}
-          <div className="grid" key={data.setup?.epoch}>
-            <Pair
-              number="01"
-              onChoice={setCar}
-              label="Cars"
-              dependent="Skins"
-              items={index.cars}
-              generation={generation}
-            />
-            <Pair
-              number="02"
-              onChoice={setTrack}
-              label="Tracks"
-              dependent="Layouts"
-              items={index.tracks}
-              generation={generation}
-            />
-          </div>
-        </>
+      {data.setup?.selected && (
+        <nav aria-label="Workspace" className="segmented pages">
+          {["Drive", "Online", "Settings", "Mods"].map((tab) => (
+            <button key={tab} aria-pressed={tab === page} onClick={() => setPage(tab)}>
+              {tab}
+            </button>
+          ))}
+        </nav>
       )}
+      <div hidden={page !== "Drive" && !!data.setup?.readiness.confirmed}>{panel}</div>
+      {page === "Online" && index && (
+        <Online
+          key={`online-${generation}`}
+          initial={initial}
+          remember={setInitial}
+          library={index}
+          generation={generation}
+          confirmed={!!data.setup?.readiness.confirmed && phase === "ready"}
+          mods={() => setPage("Mods")}
+        />
+      )}
+      {page === "Settings" && data.setup?.readiness.confirmed && (
+        <Settings key={`settings-${data.setup.epoch}`} />
+      )}
+      {page === "Mods" && data.setup?.readiness.confirmed && (
+        <ModsPanel key={`mods-${data.setup.epoch}`} />
+      )}
+      {(page === "Mods" || page === "Settings") && !data.setup?.readiness.confirmed && (
+        <section>Confirm the current configuration destination above to continue.</section>
+      )}
+      <div hidden={page !== "Drive"}>
+        {index && (
+          <>
+            {index.warnings.length > 0 && (
+              <details className="warning">
+                <summary>{countLabel(index.warnings.length, "library warning")}</summary>
+                <p>{index.warnings.map((w) => w.source + " · " + w.problem).join(", ")}</p>
+              </details>
+            )}
+            {!index.cars.length && !index.tracks.length && (
+              <p>Library empty. Refresh after adding local content.</p>
+            )}
+            <div className="grid" key={data.setup?.epoch}>
+              <Pair
+                number="01"
+                onChoice={setCar}
+                label="Cars"
+                dependent="Skins"
+                items={index.cars}
+                generation={generation}
+              />
+              <Pair
+                number="02"
+                onChoice={setTrack}
+                label="Tracks"
+                dependent="Layouts"
+                items={index.tracks}
+                generation={generation}
+              />
+            </div>
+          </>
+        )}
+      </div>
       {data.setup?.selected && (
         <Drive
-          key={data.setup.epoch}
+          compact={page !== "Drive"}
+          key={`drive-${data.setup.epoch}`}
           generation={generation}
           ready={phase === "ready" && !!index && !pending}
           confirmed={data.setup.readiness.confirmed}
@@ -287,7 +333,7 @@ export default function App() {
       <header>
         <div className="wrap">
           <span className="brand">Content Manager Linux</span>
-          <span className="mode">Local library</span>
+          <span className="mode">Assetto Corsa</span>
         </div>
       </header>
       <main ref={main} className="wrap">

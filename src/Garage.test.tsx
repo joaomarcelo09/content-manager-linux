@@ -1,0 +1,111 @@
+import "@testing-library/jest-dom/vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { invoke } from "@tauri-apps/api/core";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it, afterEach, vi } from "vitest";
+import { Online, parseCurve, Settings, ModsPanel } from "./Garage";
+import type { Choice } from "./ipc";
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+});
+const car: Choice = {
+  name: "Example",
+  id: "mx5",
+  warnings: [],
+  target: { kind: "car", row: 0 },
+  children: [{ name: "Red", id: "red", warnings: [], target: { kind: "skin", row: 0, child: 0 } }],
+};
+const link = "acmanager://race/online/join?httpPort=28364&ip=217.182.198.238";
+function open(node: React.ReactNode) {
+  render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
+  return userEvent.setup();
+}
+it("never connects on opening an invitation and blocks an unmet CSP requirement", async () => {
+  vi.mocked(invoke).mockResolvedValue({
+    name: "Test",
+    cars: ["mx5"],
+    track: "circuit-layout",
+    installed: true,
+    build: 3465,
+    localBuild: 0,
+    pickup: true,
+  });
+  const mods = vi.fn();
+  const user = open(
+    <Online
+      initial={link}
+      library={{ cars: [car], tracks: [], warnings: [] }}
+      generation={1}
+      confirmed
+      mods={mods}
+    />,
+  );
+  expect(invoke).not.toHaveBeenCalled();
+  await user.click(screen.getByText("Check server"));
+  expect(await screen.findByText(/Requires build 3465/)).toBeVisible();
+  expect(screen.queryByText("Join server")).toBeNull();
+  await user.click(screen.getByText("Manage required mods"));
+  expect(mods).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("practice", {
+    action: { action: "server", link, generation: 1 },
+  });
+});
+it("requires an explicit install after the inspection", async () => {
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ archives: [], packages: [], writable: true, build: 0 })
+    .mockResolvedValueOnce({
+      title: "CSP",
+      digest: "pin",
+      files: 846,
+      roots: ["extension", "dwrite.dll"],
+      size: 100,
+      csp: true,
+    });
+  const user = open(<ModsPanel />);
+  await user.click(await screen.findByText("Download & inspect CSP"));
+  expect(await screen.findByText("Install & enable")).toBeVisible();
+  await user.click(screen.getByText("Cancel"));
+  expect(invoke).toHaveBeenCalledTimes(2);
+});
+it("only saves changed wheel settings with the displayed revision", async () => {
+  const read = {
+    file: "controls.ini",
+    values: { "STEER.FF_GAIN": "1", "HEADER.INPUT_METHOD": "KEYBOARD" },
+    writable: true,
+    curves: [],
+    revision: "first",
+  };
+  vi.mocked(invoke).mockResolvedValue(read);
+  const user = open(<Settings />);
+  const slider = await screen.findByRole("slider");
+  slider.focus();
+  fireEvent.change(slider, { target: { value: "99" } });
+  expect(invoke).toHaveBeenCalledOnce();
+  await user.click(screen.getByText("Back up & save"));
+  expect(invoke).toHaveBeenCalledWith("practice", {
+    action: {
+      action: "settings",
+      group: "controls",
+      request: {
+        operation: "save",
+        revision: "first",
+        curve: undefined,
+        changes: { "STEER.FF_GAIN": "0.99" },
+      },
+    },
+  });
+});
+it("rejects unsafe curves and renders valid points", () => {
+  expect(parseCurve("0|0\n0.2|0.3\n1|1")).toHaveLength(3);
+  for (const invalid of [
+    "0|0\n0.5|0.8\n1|0",
+    "0|0\n1|NaN",
+    "0|0\n0.2|0.8",
+    "0|0\n1|2",
+    "0|0\n0|0.4\n1|1",
+  ])
+    expect(() => parseCurve(invalid)).toThrow();
+});

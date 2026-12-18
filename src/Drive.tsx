@@ -4,6 +4,7 @@ import { useState, useRef } from "react";
 import type { Choice } from "./ipc";
 
 type Session = {
+  online?: boolean;
   phase: string;
   key?: string;
   active?: boolean;
@@ -14,6 +15,7 @@ type Session = {
 };
 type Preview = { target: string; token: string };
 type Props = {
+  compact?: boolean;
   generation: number;
   ready: boolean;
   confirmed: boolean;
@@ -74,10 +76,13 @@ export function Drive(props: Props) {
     }
   }
   const key = session?.key;
+  if (props.compact && !pending) return null;
   return (
     <section className="drive" aria-labelledby="drive-title">
       <div className="toolbar">
-        <h2 id="drive-title">Drive · Practice</h2>
+        <h2 id="drive-title">
+          {session?.online && pending ? "Online · Session status" : "Drive · Practice"}
+        </h2>
         <button
           type="button"
           disabled={busy || query.isFetching}
@@ -110,7 +115,11 @@ export function Drive(props: Props) {
       {query.error && <p role="alert">{message(query.error)}</p>}
       {session && session.phase !== "idle" && (
         <div className="recovery">
-          <p role="status">{phases[session.phase]}</p>
+          <p role="status">
+            {session.online && session.phase === "exited"
+              ? "Simulator exited. Restore your previous configuration."
+              : phases[session.phase]}
+          </p>
           <strong>{session.label}</strong>
           {session.phase !== "restored" && (
             <>
@@ -128,7 +137,7 @@ export function Drive(props: Props) {
                 <button onClick={() => setCancelled("")}>Review recovery</button>
               ) : (
                 <div className="driveActions">
-                  {session.phase === "exited" && (
+                  {session.phase === "exited" && !session.online && (
                     <button
                       disabled={!props.confirmed || busy}
                       onClick={() => void perform(() => call({ action: "keep", key }))}
