@@ -23,6 +23,7 @@ pub(crate) enum Group {
     Feedback,
     Audio,
     Video,
+    Exposure,
     Assists,
     WeatherFx,
     LightingFx,
@@ -51,6 +52,7 @@ impl Group {
             Self::Feedback => "ff_post_process.ini",
             Self::Audio => "audio.ini",
             Self::Video => "video.ini",
+            Self::Exposure => "filter.ini",
             Self::Assists => "assists.ini",
             Self::WeatherFx => "weather_fx.ini",
             Self::LightingFx => "lighting_fx.ini",
@@ -106,6 +108,11 @@ impl Group {
                 "LEVELS.SURFACES",
             ],
             Self::Video => video::FIELDS,
+            Self::Exposure => &[
+                "AUTO_EXPOSURE.ENABLED",
+                "AUTO_EXPOSURE.TARGET",
+                "TONEMAPPING.EXPOSURE",
+            ],
             Self::Assists => &[
                 "ASSISTS.IDEAL_LINE",
                 "ASSISTS.AUTO_BLIP",
@@ -171,6 +178,8 @@ fn validate(field: &str, value: &str) -> bool {
         "BRAKES.GAMMA" | "GAMMA.VALUE" => number(0.5, 4.0),
         "HEADER.TYPE" => matches!(value, "GAMMA" | "LUT"),
         "LUT.CURVE" => valid_filename(value),
+        "AUTO_EXPOSURE.TARGET" => number(0.01, 1.0),
+        "TONEMAPPING.EXPOSURE" => number(0.01, 2.0),
         "VIDEO.FPS_CAP_MS" => video::fps(value).is_some(),
         "CM_LINUX.SCALER" => matches!(value, "auto" | "fit" | "fill" | "stretch" | "integer"),
         "CM_LINUX.FILTER" => matches!(value, "linear" | "nearest" | "fsr" | "nis"),
@@ -320,7 +329,22 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
     guard.acquire()?;
     let extension = game.join("extension/config");
     let module = group.fields().is_empty();
-    let folder = if module {
+    let filter_folder = game.join("system/cfg/ppfilters");
+    let selected_filter = if matches!(group, Group::Exposure) {
+        let (_, bytes) = store::read(&guard.target.parent().ok_or(INVALID)?.join("video.ini"))?;
+        let values = edit(&bytes, video::FIELDS, &Values::new())?.0;
+        let name = values.get("POST_PROCESS.FILTER").ok_or(INVALID)?;
+        ensure(
+            video::filters(game).contains(name),
+            "Select an installed post-processing filter in Video first.",
+        )?;
+        Some(format!("{name}.ini"))
+    } else {
+        None
+    };
+    let folder = if selected_filter.is_some() {
+        &filter_folder
+    } else if module {
         ensure(
             super::mods::build(game) == 3465,
             "This settings catalog requires CSP 0.2.11 (build 3465).",
@@ -330,8 +354,13 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
         guard.target.parent().ok_or(INVALID)?
     };
     store::direct(folder)?;
-    let file = group.file();
-    let store = Store::open(guard.directory().join(file), folder.join(file))?;
+    let file = selected_filter.as_deref().unwrap_or_else(|| group.file());
+    let state = if selected_filter.is_some() {
+        format!("ppfilter-{file}")
+    } else {
+        file.to_string()
+    };
+    let store = Store::open(guard.directory().join(state), folder.join(file))?;
     store.acquire()?;
     let (stamp, bytes) = store.snapshot()?;
     let controls = if module {

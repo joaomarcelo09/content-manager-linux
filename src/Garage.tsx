@@ -78,6 +78,7 @@ const groups: Record<string, string> = {
   assists: "Assists",
   audio: "Audio",
   video: "Video",
+  exposure: "Exposure",
 };
 const labels: Record<string, string> = {
   "STEER.LOCK": "Steering lock (°)",
@@ -94,6 +95,9 @@ const labels: Record<string, string> = {
   "BASIC.ENABLED": "Module enabled",
   "ASSISTS.ABS": "ABS",
   "VIDEO.VSYNC": "VSync",
+  "AUTO_EXPOSURE.ENABLED": "Auto exposure",
+  "AUTO_EXPOSURE.TARGET": "Target brightness",
+  "TONEMAPPING.EXPOSURE": "Manual exposure",
   "EFFECTS.FXAA": "FXAA",
   "LEVELS.UISOUNDS": "Interface sounds",
 };
@@ -101,8 +105,9 @@ const limits: Record<string, number[]> = {
   "STEER.LOCK": [90, 1080, 1],
   "BRAKES.GAMMA": [0.5, 4, 0.01],
   "GAMMA.VALUE": [0.5, 4, 0.01],
-  "VIDEO.WIDTH": [640, 7680, 1],
-  "VIDEO.HEIGHT": [480, 4320, 1],
+  "AUTO_EXPOSURE.TARGET": [0.01, 1, 0.01],
+  "TONEMAPPING.EXPOSURE": [0.01, 2, 0.01],
+
   "ASSISTS.STABILITY_CONTROL": [0, 100, 1],
 };
 function Field({ id, value, set }: { id: string; value: string; set: (v: string) => void }) {
@@ -285,6 +290,15 @@ function Editor({ group }: { group: string }) {
           </p>
           <External page="wheel">Open Oversteer</External>
         </>
+      )}
+      {group === "exposure" && (
+        <p>
+          Saving edits the selected post-processing filter for every session using it. Lower target
+          brightness with auto exposure on, or adjust manual exposure with it off.
+        </p>
+      )}
+      {group === "exposure" && !Object.keys(values).length && (
+        <p>This filter has no supported exposure settings.</p>
       )}
       <fieldset disabled={disabled}>
         {modules[group] ? (
