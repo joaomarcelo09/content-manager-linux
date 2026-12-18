@@ -13,6 +13,7 @@ type Session = {
   directory?: string;
   label?: string;
   conflict?: string;
+  recovery?: string;
 };
 type Preview = { target: string; token: string };
 type Props = {
@@ -51,6 +52,7 @@ export function Drive(props: Props) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [cancelled, setCancelled] = useState("");
+  const [review, setReview] = useState("");
   const guard = useRef(false);
   const query = useQuery({
     queryKey: ["practice"],
@@ -133,7 +135,41 @@ export function Drive(props: Props) {
                 Private backups · <bdi>{session.directory}</bdi>
               </p>
               {session.conflict ? (
-                <p role="alert">{session.conflict}</p>
+                session.recovery && props.confirmed ? (
+                  <div>
+                    <p role="alert">
+                      The online session changed race.ini. It may still contain the server password.
+                    </p>
+                    {review === session.recovery ? (
+                      <>
+                        <p>
+                          Replace the changed file with the verified pre-session backup? This
+                          discards edits made during the session.
+                        </p>
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            void perform(() => call({ action: "recoverOnline", token: review }))
+                          }
+                        >
+                          Replace race.ini
+                        </button>
+                        <button disabled={busy} onClick={() => setReview("")}>
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button disabled={busy} onClick={() => setReview(session.recovery!)}>
+                        Review online recovery
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <p role="alert">
+                    {session.conflict}{" "}
+                    {session.online && "Close the official launcher and check status again."}
+                  </p>
+                )
               ) : session.active ? (
                 <p>Wait for the simulator to exit normally.</p>
               ) : cancelled === key ? (

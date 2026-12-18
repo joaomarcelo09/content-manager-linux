@@ -65,6 +65,9 @@ pub(crate) enum Action {
     Restore {
         key: String,
     },
+    RecoverOnline {
+        token: String,
+    },
     Keep {
         key: String,
     },
@@ -262,6 +265,11 @@ fn status(store: &Store, route: &Route) -> Result<Value> {
     } else {
         None
     };
+    let recovery = if conflict.is_some() && settings::closed()? {
+        store.conflict_review(&r).ok().map(|(_, token)| token)
+    } else {
+        None
+    };
     let csp_failed = phase == "failed"
         && store
             .directory()
@@ -272,7 +280,7 @@ fn status(store: &Store, route: &Route) -> Result<Value> {
             .and_then(|end| mods::startup_status(&store.target, &route.game, Some((&r.key, end))))
             == Some("failed");
     Ok(
-        json!({"cspFailed":csp_failed,"online":r.online,"phase":phase,"key":r.key,"label":r.label,"active":active,"conflict":conflict,"target":store.target,"directory":store.directory()}),
+        json!({"recovery":recovery,"cspFailed":csp_failed,"online":r.online,"phase":phase,"key":r.key,"label":r.label,"active":active,"conflict":conflict,"target":store.target,"directory":store.directory()}),
     )
 }
 
@@ -528,6 +536,12 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
         }
         Action::Settings { group, request } => {
             return settings::run(group, request, &store, &route.game)
+        }
+        Action::RecoverOnline { token } => {
+            store.acquire()?;
+            ensure(settings::closed()?, BUSY)?;
+            store.recover_online(&token)?;
+            return Ok(json!({"phase":"restored"}));
         }
         Action::Status => return status(&store, &route),
         Action::Restore { key } => return finish(&store, &key, true),

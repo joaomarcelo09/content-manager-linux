@@ -264,6 +264,31 @@ impl Store {
         self.commit(&tmp, &r.original, &r.applied)?;
         Ok(r)
     }
+    // Explicit recovery only for a modified, still-private online file at the same inode.
+    pub fn conflict_review(&self, r: &Record) -> Result<(Stamp, String)> {
+        ensure(
+            r.online && matches!(r.phase.as_str(), "exited" | "failed") && r.restore.is_none(),
+            CONFLICT,
+        )?;
+        self.backup(r)?;
+        let (stamp, _) = self.snapshot()?;
+        ensure(
+            stamp != r.applied
+                && stamp.dir == r.applied.dir
+                && stamp.file == r.applied.file
+                && stamp.mode == 0o600,
+            CONFLICT,
+        )?;
+        let token = self.token(&stamp, &r.key)?;
+        Ok((stamp, token))
+    }
+    pub fn recover_online(&self, token: &str) -> Result<()> {
+        let mut r = self.record()?.ok_or(CONFLICT)?;
+        let (stamp, expected) = self.conflict_review(&r)?;
+        ensure(token == expected, CONFLICT)?;
+        r.applied = stamp;
+        self.finish(&mut r, true)
+    }
     pub fn finish(&self, r: &mut Record, restore: bool) -> Result<()> {
         if self.check(r)? {
             if restore {
@@ -335,6 +360,24 @@ mod tests {
             let (stamp, bytes) = s.snapshot().unwrap();
             assert_eq!(stamp.mode, 0o640);
             assert_eq!(bytes, b"prior");
+        })
+    }
+    #[test]
+    fn conflict_review_expires_after_another_write() {
+        fixture(|s| {
+            let mut r = s
+                .apply_private(s.snapshot().unwrap().0, b"private", "Online".into())
+                .unwrap();
+            fs::write(&s.target, b"modified").unwrap();
+            assert!(s.conflict_review(&r).is_err());
+            r.phase = "exited".into();
+            s.save(&r).unwrap();
+            let (_, token) = s.conflict_review(&r).unwrap();
+            fs::write(&s.target, b"modified again").unwrap();
+            assert!(s.recover_online(&token).is_err());
+            assert!(s.finish(&mut r, true).is_err());
+            s.recover_online(&s.conflict_review(&r).unwrap().1).unwrap();
+            assert_eq!(s.snapshot().unwrap().1, b"prior");
         })
     }
     #[test]
