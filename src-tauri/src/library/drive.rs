@@ -65,6 +65,7 @@ pub(crate) enum Action {
 }
 
 struct Route {
+    overrides: std::sync::OnceLock<String>,
     steam: PathBuf,
     game: PathBuf,
     client: PathBuf,
@@ -75,6 +76,7 @@ impl Route {
         let home = PathBuf::from(std::env::var_os("HOME").ok_or(SETUP)?);
         let steam = home.join(".local/share/Steam");
         Ok(Self {
+            overrides: Default::default(),
             game: steam.join("steamapps/common/assettocorsa"),
             client: steam.join("steamapps/common/SteamLinuxRuntime_4/pressure-vessel/bin/steam-runtime-launch-client"),
             proton: steam.join("compatibilitytools.d/Proton-CachyOS Latest-x86_64_v3/proton"),
@@ -147,6 +149,7 @@ impl Route {
                 "SteamAppId",
                 "STEAM_COMPAT_DATA_PATH",
                 "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+                "WINEDLLOVERRIDES",
             ])
             .stdout(Stdio::piped());
         let mut child = probe.spawn().map_err(|_| SERVICE)?;
@@ -163,17 +166,31 @@ impl Route {
             thread::sleep(Duration::from_millis(50));
         }
         let reply = child.wait_with_output().map_err(|_| SERVICE)?;
+        let expected = format!(
+            "244210\n{}/steamapps/compatdata/244210\n{}\n",
+            self.steam.display(),
+            self.steam.display()
+        );
+        let tail = reply
+            .stdout
+            .strip_prefix(expected.as_bytes())
+            .ok_or(SERVICE)?;
+        let inherited = if reply.status.code() == Some(1) && tail.is_empty() {
+            ""
+        } else {
+            ensure(reply.status.success(), SERVICE)?;
+            std::str::from_utf8(tail)
+                .map_err(|_| SERVICE)?
+                .strip_suffix('\n')
+                .ok_or(SERVICE)?
+        };
         ensure(
-            reply.status.success()
-                && reply.stdout
-                    == format!(
-                        "244210\n{}/steamapps/compatdata/244210\n{}\n",
-                        self.steam.display(),
-                        self.steam.display()
-                    )
-                    .as_bytes(),
+            !inherited.contains(['\r', '\n', '\0']) && inherited.len() < 16384,
             SERVICE,
         )?;
+        self.overrides
+            .set(inherited.to_owned())
+            .map_err(|_| SERVICE)?;
         ensure(!busy_process()?, BUSY)
     }
 }
@@ -196,15 +213,17 @@ fn processes() -> Result<Vec<(PathBuf, String)>> {
     }
     Ok(result)
 }
+// CSP renames the main thread once the simulator has loaded.
+fn simulator(name: &str) -> bool {
+    matches!(name, "acs.exe" | "acs_x86.exe" | "ac: main thread")
+}
 fn game_running() -> Result<bool> {
-    Ok(processes()?
-        .iter()
-        .any(|(_, n)| matches!(n.as_str(), "acs.exe" | "acs_x86.exe")))
+    Ok(processes()?.iter().any(|(_, n)| simulator(n)))
 }
 // On a desktop restart the process that dispatched Practice can outlive the lock.
 fn busy_process() -> Result<bool> {
     for (path, name) in processes()? {
-        if matches!(name.as_str(), "acs.exe" | "acs_x86.exe") {
+        if simulator(&name) {
             return Ok(true);
         }
         if name == "steam-runtime-l" {
@@ -385,8 +404,10 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
             let session = lib.session.lock().map_err(|_| BUSY)?;
             ensure(session.summary.phase == Phase::Ready, STALE)?;
             let snapshot = session.snapshot(generation).map_err(|_| STALE)?;
+            let symbols =
+                mods::build(&route.game) > 0 && mods::symbols_active(&route.game, &route.proton)?;
             let r = online::prepare(join, &snapshot.index, &route, &store)?;
-            return dispatch(&route, store, r, false);
+            return dispatch(&route, store, r, false, symbols);
         }
         Action::Settings { group, request } => {
             return settings::run(group, request, &store, &route.game)
@@ -418,9 +439,12 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
     let snapshot = session.snapshot(generation).map_err(|_| STALE)?;
     selection.validate(&snapshot.index)?;
     route.ready(&selection)?;
+    let symbols = !without_csp
+        && mods::build(&route.game) > 0
+        && mods::symbols_active(&route.game, &route.proton)?;
     let (stamp, b) = store.snapshot()?;
     let data = selection.preview(&b)?;
-    let expected = store.token(&stamp, &(generation, &selection, without_csp))?;
+    let expected = store.token(&stamp, &(generation, &selection, without_csp, symbols))?;
     let Some(token) = token else {
         return Ok(json!({"token":expected,"target":store.target}));
     };
@@ -435,20 +459,46 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
         label
     };
     let r = store.apply(stamp, &data, label)?;
-    dispatch(&route, store, r, without_csp)
+    dispatch(&route, store, r, without_csp, symbols)
 }
-fn dispatch(route: &Route, store: Store, mut r: Record, without_csp: bool) -> Result<Value> {
+// Keep the service's DXVK, Steam and device settings. Only replace DLLs managed by Drive.
+fn launch_overrides(inherited: &str, vanilla: bool, symbols: bool) -> String {
+    let mut rules: Vec<&str> = inherited
+        .split(';')
+        .filter(|rule| {
+            let name = rule.split('=').next().unwrap_or("").trim();
+            !rule.is_empty()
+                && !name.eq_ignore_ascii_case("dwrite")
+                && !(symbols
+                    && (name.eq_ignore_ascii_case("dbghelp")
+                        || name.eq_ignore_ascii_case("dbghelp_real")))
+        })
+        .collect();
+    rules.push(if vanilla { "dwrite=b" } else { "dwrite=n,b" });
+    if symbols && !vanilla {
+        rules.extend(["dbghelp=n,b", "dbghelp_real=n,b"]);
+    }
+    format!("WINEDLLOVERRIDES={}", rules.join(";"))
+}
+
+fn dispatch(
+    route: &Route,
+    store: Store,
+    mut r: Record,
+    without_csp: bool,
+    symbols: bool,
+) -> Result<Value> {
     let key = r.key.clone();
     if game_running()? || !store.check(&r)? {
         return Err(BUSY.into());
     }
     let mut command = route.command();
-    if without_csp && !r.online {
-        command.args(["/usr/bin/env", "WINEDLLOVERRIDES=dwrite=b"]);
-    } else if mods::build(&route.game) > 0 {
+    let vanilla = without_csp && !r.online;
+    if vanilla || symbols || mods::build(&route.game) > 0 {
+        let inherited = route.overrides.get().ok_or(SERVICE)?;
         command
             .arg("/usr/bin/env")
-            .arg("WINEDLLOVERRIDES=dwrite=n,b");
+            .arg(launch_overrides(inherited, vanilla, symbols));
     }
     let child = match command
         .arg(&route.proton)
@@ -480,6 +530,29 @@ pub(crate) async fn practice(library: tauri::State<'_, Library>, action: Action)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recognizes_csp_after_the_thread_rename() {
+        for name in ["acs.exe", "acs_x86.exe", "ac: main thread"] {
+            assert!(simulator(name));
+        }
+        assert!(!simulator("assettocorsa.ex"));
+    }
+    #[test]
+    fn keeps_proton_graphics_and_steam_overrides() {
+        let base = "steam.exe=b;d3d11=n;dxgi=n;dwrite=n,b";
+        assert_eq!(
+            launch_overrides(base, false, true),
+            "WINEDLLOVERRIDES=steam.exe=b;d3d11=n;dxgi=n;dwrite=n,b;dbghelp=n,b;dbghelp_real=n,b"
+        );
+        assert_eq!(
+            launch_overrides(base, true, false),
+            "WINEDLLOVERRIDES=steam.exe=b;d3d11=n;dxgi=n;dwrite=b"
+        );
+        assert_eq!(
+            launch_overrides("", false, false),
+            "WINEDLLOVERRIDES=dwrite=n,b"
+        );
+    }
     #[test]
     fn startup_requires_a_fresh_observation() {
         let mut a = Observation::default();

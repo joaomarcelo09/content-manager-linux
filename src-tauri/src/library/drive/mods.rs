@@ -224,8 +224,68 @@ fn move_new(from: &Path, to: &Path) -> Result<()> {
 fn key_ok(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
+// Local build of Joakoali/ac-csp-wine-dbghelp 46844f5 for the matching AC and Proton files.
+const SYMBOLS: &str = "0c64402eff597458e5efd7be2d913676043b3e7a8fae90f7fb9179009dbbebae";
+const HELPER: [(&str, &str); 3] = [
+    (
+        "dbghelp.dll",
+        "9bfe9070827f2f59b61e0c7d6011b7557a6d52cf0ff4757ae6c454c6218479ba",
+    ),
+    (
+        "dbghelp_real.dll",
+        "acb12b8dceeb7507aa8a8df42d4d399de78a69154bc6f4f00d4062edc0b103f1",
+    ),
+    (
+        "acs_publics.txt",
+        "f043f540f8fc16c8ba7aa663fd8fc6c1202fa392f159602fe40eb51bdf8e38a8",
+    ),
+];
+const REBUILD:&str="CSP symbol helper or its game or Proton files changed. Disable the helper in Mods and rebuild it for this installation.";
+fn verified(path: &Path, expected: &str) -> Result<()> {
+    direct(path)?;
+    ensure(
+        path.is_file() && digest(&mut File::open(path).map_err(|_| REBUILD)?)? == expected,
+        REBUILD,
+    )
+}
+pub(super) fn symbols_active(game: &Path, proton: &Path) -> Result<bool> {
+    if !game
+        .join("acs_publics.txt")
+        .try_exists()
+        .map_err(|_| REBUILD)?
+    {
+        return Ok(false);
+    }
+    for (name, hash) in HELPER {
+        verified(&game.join(name), hash)?;
+    }
+    verified(
+        &game.join("acs.exe"),
+        "0df569c840f8303f7018f7891085e3a4c22cf93fb19327c6a0b85325cea23fd1",
+    )?;
+    verified(
+        &game.join("acs.pdb"),
+        "80f5afbba6a83d8bf2e51d26a6f69379f13870808296042fdcc9960dac6a51e4",
+    )?;
+    verified(
+        &proton
+            .parent()
+            .ok_or(REBUILD)?
+            .join("files/lib/wine/x86_64-windows/dbghelp.dll"),
+        HELPER[1].1,
+    )?;
+    verified(
+        &game.join("extension/config/data_alt_mapping.ini"),
+        STOCK_MAPPING,
+    )?;
+    Ok(true)
+}
 fn location(game: &Path, p: &Package, root: &(String, u64, u64)) -> Result<bool> {
-    ensure(key_ok(&p.key) && allowed(&root.0, p.key == CSP), FAIL)?;
+    if p.key == SYMBOLS {
+        ensure(HELPER.iter().any(|(name, _)| *name == root.0), FAIL)?;
+    } else {
+        ensure(key_ok(&p.key) && allowed(&root.0, p.key == CSP), FAIL)?;
+    }
     let active = game.join(&root.0);
     let disabled = game.join(".cm-addons").join(&p.key).join(&root.0);
     let found = active.try_exists().map_err(|_| FAIL)?;
@@ -244,6 +304,13 @@ fn toggle(game: &Path, p: &Package, enable: bool) -> Result<()> {
         }
         let a = game.join(&root.0);
         let b = game.join(".cm-addons").join(&p.key).join(&root.0);
+        if enable && p.key == SYMBOLS {
+            let (_, hash) = HELPER
+                .iter()
+                .find(|(name, _)| *name == root.0)
+                .ok_or(FAIL)?;
+            verified(&b, hash)?;
+        }
         moves.push(if enable { (b, a) } else { (a, b) });
     }
     if enable {
@@ -286,6 +353,13 @@ fn mapping(game: &Path, state: &Path, change: Option<bool>) -> Result<&'static s
     }
     ensure(store::hash(&bytes) == STOCK_MAPPING, FAIL)?;
     if let Some(restore) = change {
+        ensure(
+            !game
+                .join("acs_publics.txt")
+                .try_exists()
+                .map_err(|_| FAIL)?,
+            "Disable the CSP symbol helper before changing Wine mappings.",
+        )?;
         ensure(!restore, FAIL)?;
         // Only this exact release ends with the Wine-specific symbol overrides.
         let (prefix, _) = std::str::from_utf8(&bytes)
@@ -384,7 +458,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
             packages.push(json!({"title":p.title,"key":key,"enabled":enabled,"conflict":flags.is_err(),"partial":partial}));
         }
         return Ok(
-            json!({"archives":names,"packages":packages,"build":build(game),"writable":closed()?,"mapping":mapping(game,&state,None).ok(),"startup":startup_status(&guard.target,game,None)}),
+            json!({"archives":names,"packages":packages,"build":build(game),"writable":closed()?,"mapping":if game.join("acs_publics.txt").exists(){None}else{mapping(game,&state,None).ok()},"startup":startup_status(&guard.target,game,None)}),
         );
     }
     let write = !matches!(request, Operation::Inspect { .. });
@@ -533,6 +607,19 @@ mod tests {
         );
         fs::write(log, format!("{failed}\n{header}\nRunning with Wine")).unwrap();
         assert_eq!(startup_status(&target, &dir, None), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn helper_does_not_expand_zip_permissions_or_load_partial_files() {
+        for (name, _) in HELPER {
+            assert!(!allowed(name, false));
+            assert!(!allowed(name, true));
+        }
+        let dir = std::env::temp_dir().join(format!("cm-symbols-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        assert!(!symbols_active(&dir, &dir).unwrap());
+        fs::write(dir.join("acs_publics.txt"), "invalid").unwrap();
+        assert!(symbols_active(&dir, &dir).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

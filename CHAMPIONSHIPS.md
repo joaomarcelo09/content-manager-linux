@@ -26,6 +26,16 @@ The CSP panel edits BASIC.ENABLED in the installed WeatherFX, Lighting FX, Grass
 
 ### CSP startup errors under Wine
 
+On this CachyOS 11 installation, keep the original CSP 0.2.11 mapping when using **CSP · Wine 11 symbol helper (Joakoali)**. The helper supplies public symbols from the local matching acs.pdb. The app checks the helper, game, mapping and Proton DLL before using it for Drive and Online. Steam launch options stay unchanged. The helper is a separate local install and is not bundled in the CSP ZIP or the patch.
+
+To disable it, exit the simulator and launcher, resolve pending recovery, then choose **Mods → CSP · Wine 11 symbol helper (Joakoali) → Disable**. Enable it again from the same panel. If Steam updates the game or Proton files, check compatibility before rebuilding. Do not reuse the generated table for another game build. The [helper source and MIT license](https://github.com/Joakoali/ac-csp-wine-dbghelp/tree/46844f59acc0ebd0c2340ce3782c893c5f42be7e) document the dependencies. This build used the installed 64-bit Proton dbghelp.dll and a reproducible linker timestamp of zero.
+
+The line `All 2373 functions were found successfully` in this build's CSP log means symbol lookup succeeded. A later pixel shader crash is a separate graphics problem. Drive retains Steam’s Direct3D and DXGI overrides while applying the CSP overrides.
+
+CSP also loads fonts by filename. In this game’s Proton prefix, the previously missing `verdana.ttf` and `verdanai.ttf` use local Noto Sans Regular and Italic. The game supplies `segoeui.ttf`. These three local copies are separate from the helper. Their original installation hashes are recorded in `practice-244210/csp-fonts.json`. Disabling the helper leaves those copies in place.
+
+### Alternative for installations without the symbol helper
+
 If the dialog reports a missing symbol such as `INIReader::cache`, close the simulator and the official launcher. In Mods, choose **Back up & apply Wine workaround**. This [community workaround](https://github.com/ac-custom-shaders-patch/acc-extension-config/issues/316) removes only the final `[NAMES_WINE]` section from the verified stock CSP 0.2.11 `extension/config/data_alt_mapping.ini`. A generic initialization failure alone does not identify the cause.
 
 Reopen the official launcher and test offline Practice through Drive before trying an invite. To undo the change, close the simulator and launcher, then choose **Restore original CSP mapping** in Mods. An external edit blocks automatic restoration. The private backup is under `practice-244210/addons/wine-mapping` in the app state directory.
