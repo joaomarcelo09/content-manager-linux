@@ -21,6 +21,7 @@ const DOWNLOAD:&str="Could not verify the official CSP 0.2.11 ZIP. Check the net
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum Operation {
     List,
+    WineMapping { restore: bool },
     Inspect { name: String },
     Install { name: String, digest: String },
     Toggle { key: String, enabled: bool },
@@ -265,6 +266,65 @@ fn record(state: &Path, key: &str) -> Result<Package> {
     ensure(p.key == key && !p.roots.is_empty(), FAIL)?;
     Ok(p)
 }
+const STOCK_MAPPING: &str = "021015512f63540df1244470b9cf3191bf54b5b78a1b9d1eaf424f14878eb675";
+const WINE_MAPPING: &str = "8a07997da221e8e55d189fa0462e1a2db40063de471d8b8abc4ab4a1a99f26eb";
+
+fn mapping(game: &Path, state: &Path, change: Option<bool>) -> Result<&'static str> {
+    ensure(build(game) == 3465, FAIL)?;
+    let target = game.join("extension/config/data_alt_mapping.ini");
+    let store = Store::open(state.join("wine-mapping"), target)?;
+    store.acquire()?;
+    let (stamp, bytes) = store.snapshot()?;
+    if let Some(mut r) = store.record()?.filter(|r| r.phase != "restored") {
+        let applied = store.check(&r)?;
+        if let Some(restore) = change {
+            ensure(restore, FAIL)?;
+            store.finish(&mut r, true)?;
+            return Ok("stock");
+        }
+        return Ok(if applied { "patched" } else { "pending" });
+    }
+    ensure(store::hash(&bytes) == STOCK_MAPPING, FAIL)?;
+    if let Some(restore) = change {
+        ensure(!restore, FAIL)?;
+        // Only this exact release ends with the Wine-specific symbol overrides.
+        let (prefix, _) = std::str::from_utf8(&bytes)
+            .map_err(|_| FAIL)?
+            .split_once("[NAMES_WINE]")
+            .ok_or(FAIL)?;
+        ensure(store::hash(prefix.as_bytes()) == WINE_MAPPING, FAIL)?;
+        let mut r = store.apply(stamp, prefix.as_bytes(), "CSP 0.2.11 Wine mapping".into())?;
+        store.finish(&mut r, false)?;
+        return Ok("patched");
+    }
+    Ok("stock")
+}
+
+// CSP logs can contain private session details. Return only a fixed diagnostic.
+fn init_failed(target: &Path) -> Option<bool> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = target
+        .parent()?
+        .parent()?
+        .join("logs/custom_shaders_patch.log");
+    direct(&path).ok()?;
+    let mut f = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    f.seek(std::io::SeekFrom::Start(meta.len().saturating_sub(8192)))
+        .ok()?;
+    let mut tail = Vec::new();
+    f.take(8192).read_to_end(&mut tail).ok()?;
+    let text = String::from_utf8_lossy(&tail);
+    let (_, last) = text.rsplit_once("CSP v0.2.11 b3465, enabled")?;
+    Some(last.contains("Running with Wine") && last.contains("Failed to initialize"))
+}
 pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Value> {
     guard.acquire()?;
     let state = guard.directory().join("addons");
@@ -302,7 +362,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
             packages.push(json!({"title":p.title,"key":key,"enabled":enabled,"conflict":flags.is_err(),"partial":partial}));
         }
         return Ok(
-            json!({"archives":names,"packages":packages,"build":build(game),"writable":closed()?}),
+            json!({"archives":names,"packages":packages,"build":build(game),"writable":closed()?,"mapping":mapping(game,&state,None).ok(),"initFailed":init_failed(&guard.target).unwrap_or(false)}),
         );
     }
     let write = !matches!(request, Operation::Inspect { .. });
@@ -316,6 +376,10 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
         )?;
     }
     let (name, expected) = match request {
+        Operation::WineMapping { restore } => {
+            mapping(game, &state, Some(restore))?;
+            return Ok(Value::Null);
+        }
         Operation::Toggle { key, enabled } => {
             toggle(game, &record(&state, &key)?, enabled)?;
             return Ok(Value::Null);
@@ -408,6 +472,21 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
 mod tests {
     use super::*;
     #[test]
+    fn diagnose_only_the_latest_csp_session() {
+        let dir = std::env::temp_dir().join(format!("cm-log-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("logs")).unwrap();
+        let log = dir.join("logs/custom_shaders_patch.log");
+        let target = dir.join("cfg/race.ini");
+        let header = "CSP v0.2.11 b3465, enabled";
+        let failed = format!("{header}\nRunning with Wine\nFailed to initialize");
+        fs::write(&log, format!("{}{failed}", " ".repeat(1048576))).unwrap();
+        assert_eq!(init_failed(&target), Some(true));
+        fs::write(log, format!("{failed}\n{header}\nRunning with Wine")).unwrap();
+        assert_eq!(init_failed(&target), Some(false));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn package_scope() {
         for name in [
             "content/tracks/..",
@@ -453,6 +532,17 @@ mod tests {
         let path = std::env::temp_dir().join(format!("cm-zip-{}", std::process::id()));
         extract(&mut zip, &path).unwrap();
         assert_eq!(build(&path), 3465);
+        let file = path.join("extension/config/data_alt_mapping.ini");
+        let original = fs::read(&file).unwrap();
+        assert_eq!(mapping(&path, &path, None).unwrap(), "stock");
+        assert_eq!(mapping(&path, &path, Some(false)).unwrap(), "patched");
+        assert!(mapping(&path, &path, Some(false)).is_err());
+        assert_eq!(mapping(&path, &path, None).unwrap(), "patched");
+        mapping(&path, &path, Some(true)).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), original);
+        fs::write(&file, "custom").unwrap();
+        assert!(mapping(&path, &path, Some(false)).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"custom");
         for name in [
             "weather_fx",
             "lighting_fx",

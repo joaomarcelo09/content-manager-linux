@@ -24,6 +24,12 @@ Alternatively put a trusted ZIP in ~/Downloads. Each car or track must be a new 
 
 The CSP panel edits BASIC.ENABLED in the installed WeatherFX, Lighting FX, Grass FX, Extra FX and Graphics Adjustments configuration files. Per-user CSP overrides may take precedence.
 
+### CSP startup errors under Wine
+
+If the dialog reports a missing symbol such as `INIReader::cache`, close the simulator and the official launcher. In Mods, choose **Back up & apply Wine workaround**. This [community workaround](https://github.com/ac-custom-shaders-patch/acc-extension-config/issues/316) removes only the final `[NAMES_WINE]` section from the verified stock CSP 0.2.11 `extension/config/data_alt_mapping.ini`. A generic initialization failure alone does not identify the cause.
+
+Reopen the official launcher and test offline Practice through Drive before trying an invite. To undo the change, close the simulator and launcher, then choose **Restore original CSP mapping** in Mods. An external edit blocks automatic restoration. The private backup is under `practice-244210/addons/wine-mapping` in the app state directory.
+
 ## Settings
 
 Use the official launcher to map steering and pedals before tuning force feedback. The controls page shows the saved input method and axis assignment status. Use Oversteer for supported Linux device settings. Start with low force and test away from a rated session.

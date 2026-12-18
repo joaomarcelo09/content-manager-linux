@@ -446,6 +446,8 @@ type Plan = {
   title: string;
 };
 type Mods = {
+  mapping?: "stock" | "patched" | "pending" | null;
+  initFailed?: boolean;
   build: number;
   archives: string[];
   writable: boolean;
@@ -487,6 +489,43 @@ export function ModsPanel() {
                 ? "CSP build " + data.build + " detected"
                 : "No active CSP installation detected"}
             </p>
+            {data.build === 3465 && data.initFailed && (
+              <p role="alert">
+                The last CSP log reports a startup failure under Wine. Check the error dialog for
+                missing symbols such as INIReader::cache.
+              </p>
+            )}
+            {data.mapping && (
+              <div className="package">
+                <strong>CSP 0.2.11 · Wine compatibility</strong>
+                <p>
+                  {data.mapping === "stock"
+                    ? "For missing symbol errors, back up data_alt_mapping.ini and remove only the NAMES_WINE section. Try offline Practice before joining a server."
+                    : data.mapping === "patched"
+                      ? "Wine mapping workaround enabled. You can restore the original file below."
+                      : "Finish recovering the previous mapping change."}
+                </p>
+                <button
+                  disabled={busy || !data.writable}
+                  onClick={() =>
+                    void run(async () => {
+                      const restore = data.mapping !== "stock";
+                      await mod("wineMapping", { restore });
+                      await query.refetch();
+                      setNotice(
+                        restore
+                          ? "Original CSP mapping restored."
+                          : "Wine workaround applied. Test in offline Practice.",
+                      );
+                    })
+                  }
+                >
+                  {data.mapping === "stock"
+                    ? "Back up & apply Wine workaround"
+                    : "Restore original CSP mapping"}
+                </button>
+              </div>
+            )}
             {!data.writable && (
               <p className="warning">
                 Exit the game and official launcher before installing or changing mods.
