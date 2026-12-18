@@ -355,7 +355,7 @@ function Library() {
 
 export default function App() {
   const main = useKeyboardFocus();
-  const [fullscreen, setFullscreen] = useState(true);
+  const [fullscreen, setFullscreen] = useState(false);
   const [windowError, setWindowError] = useState(false);
   function toggle() {
     void invoke<boolean>("practice", { action: { action: "toggleFullscreen" } })

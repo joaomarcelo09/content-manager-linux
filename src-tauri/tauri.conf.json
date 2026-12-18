@@ -13,7 +13,7 @@
       {
         "label": "main",
         "title": "Content Manager Linux",
-        "fullscreen": true,
+        "maximized": true,
         "width": 1160,
         "height": 680,
         "minWidth": 360,

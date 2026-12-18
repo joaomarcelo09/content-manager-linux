@@ -10,7 +10,7 @@ and replace race.ini after review and confirmation. See [offline verification](L
 
 See [Online racing, mods and wheel settings](CHAMPIONSHIPS.md) for championship invitations, CSP installation, force feedback and LUT import.
 
-The desktop starts fullscreen. Press F11 or use the header button to switch between fullscreen and windowed views.
+The desktop starts maximized with the title bar and desktop panel visible. Press F11 or use the header button to switch between fullscreen and windowed views.
 
 ## Drive a Practice session
 
