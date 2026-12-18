@@ -145,8 +145,21 @@ fn allowed(root: &str, csp: bool) -> bool {
     let mut p = root.split('/');
     matches!((p.next(),p.next(),p.next(),p.next()),(Some("content"),Some("cars"|"tracks"),Some(id),None) if !id.is_empty()&&id.len()<=180&&!id.starts_with('.')&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_ .()".contains(&b)))
 }
+// Accept one common packaging folder above content, preserving all original path checks.
+fn wrapper(archive: &ZipArchive<impl Read + Seek>) -> Option<String> {
+    let mut files = archive.file_names().filter(|n| !n.ends_with('/'));
+    let (outer, child) = files.next()?.split_once('/')?;
+    if !child.starts_with("content/") {
+        return None;
+    }
+    let prefix = format!("{outer}/content/");
+    files
+        .all(|n| n.starts_with(&prefix))
+        .then(|| format!("{outer}/"))
+}
 fn plan(archive: &mut ZipArchive<impl Read + Seek>, csp: bool) -> Result<(Vec<String>, u64)> {
     ensure(archive.len() <= 40000, BAD)?;
+    let prefix = wrapper(archive).unwrap_or_default();
     let mut paths = HashSet::new();
     let mut roots = BTreeSet::new();
     let mut total = 0u64;
@@ -169,6 +182,7 @@ fn plan(archive: &mut ZipArchive<impl Read + Seek>, csp: bool) -> Result<(Vec<St
         if f.is_dir() {
             continue;
         }
+        let name = name.strip_prefix(&prefix).ok_or(BAD)?;
         let root = name
             .split('/')
             .take(if csp { 1 } else { 3 })
@@ -225,7 +239,11 @@ fn plan(archive: &mut ZipArchive<impl Read + Seek>, csp: bool) -> Result<(Vec<St
     ensure(!roots.is_empty() && roots.len() <= 128, BAD)?;
     if !csp {
         for root in &roots {
-            let prefix = format!("{}/", root.to_ascii_lowercase());
+            let prefix = format!(
+                "{}{}/",
+                prefix.to_ascii_lowercase(),
+                root.to_ascii_lowercase()
+            );
             ensure(
                 paths
                     .iter()
@@ -238,12 +256,19 @@ fn plan(archive: &mut ZipArchive<impl Read + Seek>, csp: bool) -> Result<(Vec<St
 }
 fn extract(archive: &mut ZipArchive<impl Read + Seek>, dir: &Path) -> Result<()> {
     fs::create_dir(dir).map_err(|_| FAIL)?;
+    let prefix = wrapper(archive);
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|_| BAD)?;
         if entry.is_dir() {
             continue;
         }
-        let path = dir.join(entry.enclosed_name().ok_or(BAD)?);
+        let enclosed = entry.enclosed_name().ok_or(BAD)?;
+        let relative = if let Some(prefix) = &prefix {
+            enclosed.strip_prefix(prefix).map_err(|_| BAD)?
+        } else {
+            enclosed.as_path()
+        };
+        let path = dir.join(relative);
         let parent = path.parent().ok_or(BAD)?;
         fs::create_dir_all(parent).map_err(|_| FAIL)?;
         direct(parent)?;
@@ -543,7 +568,59 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
         Operation::Install { name, digest } => (name, Some(digest)),
         _ => return Err(BAD.into()),
     };
-    let mut file = if name == "official-csp" {
+    let dropped = if name.starts_with("drop/") {
+        Some(crate::drops::resolve(&name)?)
+    } else {
+        None
+    };
+    let title_name = if let Some(path) = &dropped {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(BAD)?
+            .to_owned()
+    } else {
+        name.clone()
+    };
+    let mut file = if let Some(path) = dropped {
+        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+        direct(&path)?;
+        ensure(path.is_file() && supported(&title_name), BAD)?;
+        let input = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .map_err(|_| BAD)?;
+        let meta = input.metadata().map_err(|_| BAD)?;
+        ensure(
+            meta.is_file()
+                && meta.len() <= 4_294_967_296
+                && fs::read_link(format!("/proc/self/fd/{}", input.as_raw_fd()))
+                    .map_err(|_| BAD)?
+                    == path,
+            BAD,
+        )?;
+        // Install from an immutable snapshot so edits during extraction cannot change the reviewed package.
+        if write {
+            let tmp = state.join(format!(".drop-{}", std::process::id()));
+            let mut snapshot = File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|_| FAIL)?;
+            fs::remove_file(tmp).map_err(|_| FAIL)?;
+            ensure(
+                std::io::copy(&mut input.take(meta.len() + 1), &mut snapshot).map_err(|_| FAIL)?
+                    == meta.len(),
+                FAIL,
+            )?;
+            snapshot.rewind().map_err(|_| FAIL)?;
+            snapshot
+        } else {
+            input
+        }
+    } else if name == "official-csp" {
         let cached = state.join("csp-0.2.11.zip");
         if !cached.try_exists().map_err(|_| DOWNLOAD)? {
             let tmp = state.join(format!("download-{}", std::process::id()));
@@ -579,7 +656,13 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
     };
     let hash = digest(&mut file)?;
     ensure(name != "official-csp" || hash == CSP, DOWNLOAD)?;
-    if name.to_ascii_lowercase().ends_with(".7z") {
+    if let Some(key) = &expected {
+        ensure(
+            key == &hash && key_ok(key),
+            "The archive changed since inspection. Drop or inspect it again.",
+        )?;
+    }
+    if title_name.to_ascii_lowercase().ends_with(".7z") {
         file = seven_zip(file, &state)?;
     }
     let rp = hash == penalty::HASH;
@@ -607,8 +690,15 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
     } else if hash == CSP {
         "Custom Shaders Patch 0.2.11".to_string()
     } else {
-        name
+        title_name
     };
+    ensure(
+        !state
+            .join(format!("{hash}.json"))
+            .try_exists()
+            .map_err(|_| FAIL)?,
+        "This package is already managed. Check Mods to enable it.",
+    )?;
     for root in &roots {
         ensure(!game.join(root).try_exists().map_err(|_| FAIL)?, FAIL)?
     }
@@ -649,6 +739,60 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dropped_zip_requires_reviewed_bytes_and_installs_only_into_fixture() {
+        use std::io::Write;
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("cm-drop-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let game = root.join("game");
+        fs::create_dir_all(game.join("content/tracks")).unwrap();
+        let zip = root.join("Test circuit.zip");
+        let write = |payload: &[u8]| {
+            let mut writer = zip::ZipWriter::new(File::create(&zip).unwrap());
+            writer
+                .start_file(
+                    "Circuit/content/tracks/sample/track.kn5",
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+            writer.write_all(payload).unwrap();
+            writer.finish().unwrap();
+        };
+        write(b"initial");
+        let name = crate::drops::register(std::slice::from_ref(&zip))[0]
+            .0
+            .clone();
+        let call = |op| {
+            run(
+                op,
+                &game,
+                &Store::open(root.join("state"), root.join("race.ini")).unwrap(),
+            )
+        };
+        let inspect = || call(Operation::Inspect { name: name.clone() });
+        let review = inspect().unwrap();
+        assert_eq!(review["roots"], json!(["content/tracks/sample"]));
+        let target = game.join("content/tracks/sample/track.kn5");
+        assert!(!target.exists());
+        if closed().unwrap() {
+            let install = |plan: &Value| {
+                call(Operation::Install {
+                    name: name.clone(),
+                    digest: plan["digest"].as_str().unwrap().into(),
+                })
+            };
+            write(b"replacement");
+            assert!(install(&review).is_err());
+            assert!(!target.exists());
+            install(&inspect().unwrap()).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"replacement");
+            assert!(inspect().is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn diagnose_only_the_latest_csp_session() {
         let dir = std::env::temp_dir().join(format!("cm-log-{}", std::process::id()));

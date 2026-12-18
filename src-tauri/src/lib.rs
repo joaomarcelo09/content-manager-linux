@@ -1,4 +1,5 @@
 mod diagnostics;
+mod drops;
 mod library;
 mod setup;
 
@@ -107,6 +108,7 @@ async fn status_for(
 
 pub fn run() {
     tauri::Builder::default()
+        .on_window_event(drops::event)
         .manage(library::Library::new())
         .invoke_handler(tauri::generate_handler![
             get_status,
