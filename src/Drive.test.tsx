@@ -75,3 +75,25 @@ it("offers no overwrite for a conflicting file", async () => {
   expect(screen.queryByText("Restore previous settings")).toBeNull();
   expect(screen.queryByText("Review Practice")).toBeNull();
 });
+it("requires a new review when skipping CSP for one Practice", async () => {
+  const { user } = setup();
+  await user.click(await screen.findByText("Review Practice"));
+  await user.click(await screen.findByRole("checkbox"));
+  await user.selectOptions(screen.getByRole("combobox", { name: /Practice mode/ }), "vanilla");
+  expect(screen.queryByText("Start Practice")).toBeNull();
+  await user.click(screen.getByText("Review Practice"));
+  expect(await screen.findByText(/skipped for this Practice only/)).toBeVisible();
+  expect(screen.getByText("Start Practice")).toBeDisabled();
+  await user.click(screen.getByRole("checkbox"));
+  await user.click(screen.getByText("Start Practice"));
+  await screen.findByText(/Simulator detected/);
+  expect(
+    vi.mocked(invoke).mock.calls.some(([, args]) => {
+      const action = (args as { action: unknown }).action as {
+        action: string;
+        withoutCsp?: boolean;
+      };
+      return action.action === "start" && action.withoutCsp;
+    }),
+  ).toBe(true);
+});

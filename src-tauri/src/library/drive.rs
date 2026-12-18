@@ -46,10 +46,14 @@ pub(crate) enum Action {
     Preview {
         generation: u32,
         selection: Selection,
+        #[serde(default, rename = "withoutCsp")]
+        without_csp: bool,
     },
     Start {
         generation: u32,
         selection: Selection,
+        #[serde(default, rename = "withoutCsp")]
+        without_csp: bool,
         token: String,
     },
     Restore {
@@ -215,7 +219,7 @@ fn busy_process() -> Result<bool> {
     }
     Ok(false)
 }
-fn status(store: &Store) -> Result<Value> {
+fn status(store: &Store, route: &Route) -> Result<Value> {
     let Some(r) = store.record()? else {
         return Ok(json!({"phase":"idle"}));
     };
@@ -233,8 +237,17 @@ fn status(store: &Store) -> Result<Value> {
     } else {
         None
     };
+    let csp_failed = phase == "failed"
+        && store
+            .directory()
+            .join("current.json")
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|end| mods::startup_status(&store.target, &route.game, Some((&r.key, end))))
+            == Some("failed");
     Ok(
-        json!({"online":r.online,"phase":phase,"key":r.key,"label":r.label,"active":active,"conflict":conflict,"target":store.target,"directory":store.directory()}),
+        json!({"cspFailed":csp_failed,"online":r.online,"phase":phase,"key":r.key,"label":r.label,"active":active,"conflict":conflict,"target":store.target,"directory":store.directory()}),
     )
 }
 
@@ -359,7 +372,7 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
         ensure(setup.confirmed_directory(target.parent().ok_or(SETUP)?), "Confirm the current destination in setup first. If it changed, rediscover the installation.")?;
     }
     let store = Store::open(setup.locations.state.join("practice-244210"), target)?;
-    let (generation, selection, token) = match action {
+    let (generation, selection, token, without_csp) = match action {
         Action::Invitation | Action::Open { .. } => return Err(STALE.into()),
         Action::Mods { request } => return mods::run(request, &route.game, &store),
         Action::Server { generation, link } => {
@@ -373,23 +386,25 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
             ensure(session.summary.phase == Phase::Ready, STALE)?;
             let snapshot = session.snapshot(generation).map_err(|_| STALE)?;
             let r = online::prepare(join, &snapshot.index, &route, &store)?;
-            return dispatch(&route, store, r);
+            return dispatch(&route, store, r, false);
         }
         Action::Settings { group, request } => {
             return settings::run(group, request, &store, &route.game)
         }
-        Action::Status => return status(&store),
+        Action::Status => return status(&store, &route),
         Action::Restore { key } => return finish(&store, &key, true),
         Action::Keep { key } => return finish(&store, &key, false),
         Action::Preview {
             generation,
             selection,
-        } => (generation, selection, None),
+            without_csp,
+        } => (generation, selection, None, without_csp),
         Action::Start {
             generation,
             selection,
             token,
-        } => (generation, selection, Some(token)),
+            without_csp,
+        } => (generation, selection, Some(token), without_csp),
     };
     store.acquire()?;
     if let Some(r) = store.record()? {
@@ -405,7 +420,7 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
     route.ready(&selection)?;
     let (stamp, b) = store.snapshot()?;
     let data = selection.preview(&b)?;
-    let expected = store.token(&stamp, &(generation, &selection))?;
+    let expected = store.token(&stamp, &(generation, &selection, without_csp))?;
     let Some(token) = token else {
         return Ok(json!({"token":expected,"target":store.target}));
     };
@@ -414,16 +429,23 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
         "{} / {} · {} (Default) · {} min · {}",
         selection.car, selection.skin, selection.track, selection.minutes, selection.weather
     );
+    let label = if without_csp {
+        format!("{label} · Without CSP")
+    } else {
+        label
+    };
     let r = store.apply(stamp, &data, label)?;
-    dispatch(&route, store, r)
+    dispatch(&route, store, r, without_csp)
 }
-fn dispatch(route: &Route, store: Store, mut r: Record) -> Result<Value> {
+fn dispatch(route: &Route, store: Store, mut r: Record, without_csp: bool) -> Result<Value> {
     let key = r.key.clone();
     if game_running()? || !store.check(&r)? {
         return Err(BUSY.into());
     }
     let mut command = route.command();
-    if mods::build(&route.game) > 0 {
+    if without_csp && !r.online {
+        command.args(["/usr/bin/env", "WINEDLLOVERRIDES=dwrite=b"]);
+    } else if mods::build(&route.game) > 0 {
         command
             .arg("/usr/bin/env")
             .arg("WINEDLLOVERRIDES=dwrite=n,b");

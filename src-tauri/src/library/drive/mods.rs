@@ -301,7 +301,11 @@ fn mapping(game: &Path, state: &Path, change: Option<bool>) -> Result<&'static s
 }
 
 // CSP logs can contain private session details. Return only a fixed diagnostic.
-fn startup_status(target: &Path, game: &Path) -> Option<&'static str> {
+pub(super) fn startup_status(
+    target: &Path,
+    game: &Path,
+    session: Option<(&str, std::time::SystemTime)>,
+) -> Option<&'static str> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = target
         .parent()?
@@ -316,6 +320,18 @@ fn startup_status(target: &Path, game: &Path) -> Option<&'static str> {
     let meta = f.metadata().ok()?;
     if !meta.is_file() {
         return None;
+    }
+    if let Some((key, end)) = session {
+        let modified = meta.modified().ok()?;
+        if modified > end
+            || modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_nanos()
+                < key.parse::<u128>().ok()?
+        {
+            return None;
+        }
     }
     let mapping = game.join("extension/config/data_alt_mapping.ini");
     direct(&mapping).ok()?;
@@ -368,7 +384,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
             packages.push(json!({"title":p.title,"key":key,"enabled":enabled,"conflict":flags.is_err(),"partial":partial}));
         }
         return Ok(
-            json!({"archives":names,"packages":packages,"build":build(game),"writable":closed()?,"mapping":mapping(game,&state,None).ok(),"startup":startup_status(&guard.target,game)}),
+            json!({"archives":names,"packages":packages,"build":build(game),"writable":closed()?,"mapping":mapping(game,&state,None).ok(),"startup":startup_status(&guard.target,game,None)}),
         );
     }
     let write = !matches!(request, Operation::Inspect { .. });
@@ -492,11 +508,31 @@ mod tests {
         let logged = log.metadata().unwrap().modified().unwrap();
         let delta = std::time::Duration::from_secs(10);
         mapping.set_modified(logged + delta).unwrap();
-        assert_eq!(startup_status(&target, &dir), Some("outdated"));
+        assert_eq!(startup_status(&target, &dir, None), Some("outdated"));
         mapping.set_modified(logged - delta).unwrap();
-        assert_eq!(startup_status(&target, &dir), Some("failed"));
+        assert_eq!(startup_status(&target, &dir, None), Some("failed"));
+        let key = logged
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        assert_eq!(
+            startup_status(&target, &dir, Some((&key.to_string(), logged))),
+            Some("failed")
+        );
+        assert_eq!(
+            startup_status(
+                &target,
+                &dir,
+                Some((&(key + 1).to_string(), logged + delta))
+            ),
+            None
+        );
+        assert_eq!(
+            startup_status(&target, &dir, Some(("0", logged - delta))),
+            None
+        );
         fs::write(log, format!("{failed}\n{header}\nRunning with Wine")).unwrap();
-        assert_eq!(startup_status(&target, &dir), None);
+        assert_eq!(startup_status(&target, &dir, None), None);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

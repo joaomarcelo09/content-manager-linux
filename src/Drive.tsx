@@ -5,6 +5,7 @@ import type { Choice } from "./ipc";
 
 type Session = {
   online?: boolean;
+  cspFailed?: boolean;
   phase: string;
   key?: string;
   active?: boolean;
@@ -116,9 +117,11 @@ export function Drive(props: Props) {
       {session && session.phase !== "idle" && (
         <div className="recovery">
           <p role="status">
-            {session.online && session.phase === "exited"
-              ? "Simulator exited. Restore your previous configuration."
-              : phases[session.phase]}
+            {session.phase === "failed" && session.cspFailed
+              ? "CSP failed to initialize under Wine during this launch. Restore previous settings before trying offline Practice without CSP."
+              : session.online && session.phase === "exited"
+                ? "Simulator exited. Restore your previous configuration."
+                : phases[session.phase]}
           </p>
           <strong>{session.label}</strong>
           {session.phase !== "restored" && (
@@ -193,6 +196,7 @@ function Form({
   generation,
   perform,
 }: Props & { busy: boolean; perform: (work: () => Promise<unknown>) => Promise<void> }) {
+  const [withoutCsp, setWithoutCsp] = useState(false);
   const [minutes, setMinutes] = useState(20);
   const [weather, setWeather] = useState("3_clear");
   const [preview, setPreview] = useState<Preview>();
@@ -247,6 +251,20 @@ function Form({
           </select>
         </label>
         <label>
+          Practice mode
+          <select
+            disabled={busy}
+            value={withoutCsp ? "vanilla" : "normal"}
+            onChange={(e) => {
+              invalidate();
+              setWithoutCsp(e.target.value === "vanilla");
+            }}
+          >
+            <option value="normal">Use installed settings</option>
+            <option value="vanilla">Practice without CSP</option>
+          </select>
+        </label>
+        <label>
           Weather
           <select
             disabled={busy}
@@ -272,7 +290,9 @@ function Form({
           disabled={!valid || busy}
           onClick={() =>
             void perform(async () =>
-              setPreview(await call<Preview>({ action: "preview", generation, selection })),
+              setPreview(
+                await call<Preview>({ action: "preview", generation, selection, withoutCsp }),
+              ),
             )
           }
         >
@@ -283,6 +303,9 @@ function Form({
           <p>
             Ready · Drive will back up <bdi>{preview.target}</bdi> and apply these values.
           </p>
+          {withoutCsp && (
+            <p>CSP will be skipped for this Practice only. Online launches are unchanged.</p>
+          )}
           <code>
             RACE.MODEL = {car?.id}
             {"\n"}CAR_0.SKIN = {skin?.id}
@@ -304,7 +327,13 @@ function Form({
               onClick={() =>
                 void perform(async () => {
                   invalidate();
-                  await call({ action: "start", generation, selection, token: preview.token });
+                  await call({
+                    action: "start",
+                    generation,
+                    selection,
+                    withoutCsp,
+                    token: preview.token,
+                  });
                 })
               }
             >
