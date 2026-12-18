@@ -26,6 +26,10 @@ pub(crate) enum Action {
     Invitation,
     ToggleFullscreen,
     StartLauncher,
+    PrepareJoin,
+    LauncherReady {
+        since: u64,
+    },
     Server {
         generation: u32,
         link: String,
@@ -338,6 +342,64 @@ impl Observation {
     }
 }
 
+fn menu_ready(log: &str) -> bool {
+    log.lines()
+        .rev()
+        .find_map(|line| {
+            if line.contains(" : Received UIReady") {
+                Some(true)
+            } else if line.contains(" : Loading theme URL:")
+                || line.contains(" > exit ")
+                || line.contains(" : Close requested")
+            {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false)
+}
+
+fn launcher_ready(store: &Store, since: u64) -> Result<bool> {
+    ensure(!busy_process()?, BUSY)?;
+    if !processes()?
+        .iter()
+        .any(|(_, n)| matches!(n.as_str(), "assettocorsa.ex" | "assettocorsa.exe"))
+    {
+        return Ok(false);
+    }
+    let path = store
+        .target
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or(SETUP)?
+        .join("logs/launcher.log");
+    if direct(&path).is_err() {
+        return Ok(false);
+    }
+    let Ok(meta) = path.metadata() else {
+        return Ok(false);
+    };
+    if !meta.is_file()
+        || meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_none_or(|d| d.as_millis() < u128::from(since))
+    {
+        return Ok(false);
+    }
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let Ok(file) = fs::File::open(path) else {
+        return Ok(false);
+    };
+    file.take(1024 * 1024)
+        .read_to_end(&mut buf)
+        .map_err(|_| SERVICE)?;
+    Ok(menu_ready(&String::from_utf8_lossy(&buf)))
+}
+
 fn execute(lib: Library, action: Action) -> Result<Value> {
     ensure(!cfg!(feature = "synthetic-library"), SETUP)?;
     if matches!(action, Action::Invitation) {
@@ -397,7 +459,9 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
         Action::Invitation | Action::ToggleFullscreen | Action::Open { .. } => {
             return Err(STALE.into())
         }
-        Action::StartLauncher => {
+        Action::LauncherReady { since } => return Ok(json!(launcher_ready(&store, since)?)),
+        Action::StartLauncher | Action::PrepareJoin => {
+            let joining = matches!(action, Action::PrepareJoin);
             store.acquire()?;
             ensure(
                 !busy_process()?
@@ -410,6 +474,9 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
                 .iter()
                 .any(|(_, name)| matches!(name.as_str(), "assettocorsa.ex" | "assettocorsa.exe"))
             {
+                if joining {
+                    return Ok(json!(0));
+                }
                 return Ok(json!(
                     "Launcher already open. Leave it idle and minimize it when ready."
                 ));
@@ -417,6 +484,10 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
             direct(&route.proton)?;
             direct(&route.client)?;
             direct(&route.game.join("AssettoCorsa.exe"))?;
+            let since = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| SERVICE)?
+                .as_millis() as u64;
             let mut child = Command::new("/usr/bin/steam")
                 .args(["-applaunch", "244210"])
                 .stdin(Stdio::null())
@@ -427,6 +498,9 @@ fn execute(lib: Library, action: Action) -> Result<Value> {
             thread::spawn(move || {
                 let _ = child.wait();
             });
+            if joining {
+                return Ok(json!(since));
+            }
             return Ok(json!(
                 "Steam startup requested. Wait for the main menu, then minimize the launcher."
             ));
@@ -579,6 +653,15 @@ pub(crate) async fn practice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn waits_for_launcher_menu_and_rejects_old_sessions() {
+        assert!(!menu_ready("time : Loading theme URL: True"));
+        assert!(menu_ready("time : Received UIReady\r\nmore"));
+        assert!(!menu_ready("time : Received UIReady\ntime > exit 1"));
+        assert!(!menu_ready(
+            "time : Received UIReady\ntime : Loading theme URL: False"
+        ));
+    }
     #[test]
     fn recognizes_csp_after_the_thread_rename() {
         for name in ["acs.exe", "acs_x86.exe", "ac: main thread"] {

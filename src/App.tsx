@@ -281,7 +281,7 @@ function Library() {
           ))}
         </nav>
       )}
-      {data.setup?.readiness.confirmed && (page === "Drive" || page === "Online") && <Launcher />}
+      {data.setup?.readiness.confirmed && page === "Drive" && <Launcher />}
       <div hidden={page !== "Drive" && !!data.setup?.readiness.confirmed}>{panel}</div>
       {page === "Online" && index && (
         <Online

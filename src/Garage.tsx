@@ -1,7 +1,7 @@
 import { DriverProfile, readDriver } from "./DriverProfile";
 import { invoke } from "@tauri-apps/api/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import type { Library } from "./ipc";
 
 function call<T>(action: Record<string, unknown>) {
@@ -703,6 +703,31 @@ export function Online({
   const [password, setPassword] = useState("");
   const [approve, setApprove] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const cancelled = useRef(false);
+  useEffect(
+    () => () => {
+      cancelled.current = true;
+    },
+    [],
+  );
+  async function awaitLauncher() {
+    cancelled.current = false;
+    setWaiting(true);
+    try {
+      const since = await call<number>({ action: "prepareJoin" });
+      const end = performance.now() + 90000;
+      while (!cancelled.current && performance.now() < end) {
+        if (await call<boolean>({ action: "launcherReady", since })) return !cancelled.current;
+        await new Promise((resolve) => setTimeout(resolve, 750));
+      }
+      if (!cancelled.current)
+        throw "Launcher was not ready after 90 seconds. Check Steam and the launcher, then retry.";
+      return false;
+    } finally {
+      setWaiting(false);
+    }
+  }
   const installed = library.cars.find((c) => c.id === car);
   const missing = server?.cars.filter((c) => !library.cars.some((i) => i.id === c)) ?? [];
   const needCsp = server && server.build > server.localBuild;
@@ -836,7 +861,7 @@ export function Online({
           <div className="tuneGrid">
             <label>
               Registered car
-              <select value={car} onChange={(e) => select(e.target.value)}>
+              <select disabled={busy} value={car} onChange={(e) => select(e.target.value)}>
                 {server.cars.map((id) => (
                   <option key={id} value={id}>
                     {library.cars.find((c) => c.id === id)?.name ?? id}
@@ -847,6 +872,7 @@ export function Online({
             <label>
               Skin
               <select
+                disabled={busy}
                 value={skin}
                 onChange={(e) => {
                   setSkin(e.target.value);
@@ -864,15 +890,16 @@ export function Online({
           {allowed && (
             <>
               <p>
-                Start the launcher above and leave it idle. It can be minimized. Save your details
-                under Settings → Online driver. Use the driver name and SteamID64 of your own
-                signed-in Steam account. Folder checks cannot verify mod versions, entry lists or
-                server checksums.
+                Join opens Assetto Corsa through Steam if needed. Leave the launcher idle while
+                connecting. Save your details under Settings → Online driver. Use the driver name
+                and SteamID64 of your own signed-in Steam account. Folder checks cannot verify mod
+                versions, entry lists or server checksums.
               </p>
               <div className="tuneGrid">
                 <label>
                   Driver name
                   <input
+                    disabled={busy}
                     value={driver}
                     maxLength={64}
                     autoComplete="off"
@@ -889,6 +916,7 @@ export function Online({
                     inputMode="numeric"
                     autoComplete="off"
                     maxLength={17}
+                    disabled={busy}
                     value={guid}
                     onChange={(e) => {
                       setGuid(e.target.value);
@@ -902,6 +930,7 @@ export function Online({
                     <input
                       type="password"
                       autoComplete="off"
+                      disabled={busy}
                       value={password}
                       onChange={(e) => {
                         setPassword(e.target.value);
@@ -919,11 +948,12 @@ export function Online({
               <label className="consent">
                 <input
                   type="checkbox"
+                  disabled={busy}
                   checked={approve}
                   onChange={(e) => setApprove(e.target.checked)}
                 />
-                I verified this server and split. The launcher is idle. Back up my settings, join
-                and restore on exit.
+                I verified this server and split. Start the launcher if needed, back up my settings,
+                join and restore on exit.
               </label>
               <button
                 disabled={
@@ -938,6 +968,10 @@ export function Online({
                   void run(async () => {
                     setApprove(false);
                     try {
+                      if (!(await awaitLauncher())) {
+                        setNotice("Join cancelled. Steam may still open the launcher.");
+                        return;
+                      }
                       await call({
                         action: "join",
                         generation,
@@ -962,8 +996,18 @@ export function Online({
                   })
                 }
               >
-                Join server
+                {waiting ? "Waiting for Assetto Corsa…" : "Join server"}
               </button>
+              {waiting && (
+                <button
+                  className="secondary"
+                  onClick={() => {
+                    cancelled.current = true;
+                  }}
+                >
+                  Cancel join
+                </button>
+              )}
             </>
           )}
           {!confirmed && <p>Confirm your configuration destination above before joining.</p>}

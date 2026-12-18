@@ -34,7 +34,7 @@ feature disables Practice.
    the game environment. Use it only on a trusted desktop. Remove the line
    and restart the game to disable the service. The app never edits Steam.
 
-3. Select **Start AC launcher** in Drive or Online to open Assetto Corsa through Steam. Leave the official launcher at the menu. You can minimize it.
+3. Select **Start AC launcher** in Drive to open Assetto Corsa through Steam. Online starts the launcher automatically when you choose **Join server**. Leave the official launcher at the menu. You can minimize it.
    In Content Manager, confirm the destination and wait for the scan. Choose
    a car and skin, then a track with one default layout and select that layout.
 4. In Drive, select 10 or 20 minutes and Clear or Mid Clear. Review Practice

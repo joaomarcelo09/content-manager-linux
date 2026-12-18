@@ -205,3 +205,55 @@ it("saves a local driver and pre-fills online entry without saving passwords", a
     vi.unstubAllGlobals();
   }
 });
+it.each([true, false])(
+  "waits for the launcher before joining and honors cancellation (cancel=%s)",
+  async (cancel) => {
+    let finish!: (ready: boolean) => void;
+    const ready = new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({
+        name: "Test",
+        cars: ["mx5"],
+        track: "drift",
+        installed: true,
+        build: 0,
+        localBuild: 0,
+        pickup: true,
+        password: false,
+        fingerprint: "test",
+      })
+      .mockResolvedValueOnce(123)
+      .mockReturnValueOnce(ready)
+      .mockResolvedValueOnce({});
+    const user = open(
+      <Online
+        initial={link}
+        library={{ cars: [car], tracks: [], warnings: [] }}
+        generation={1}
+        confirmed
+        mods={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByText("Check server"));
+    await user.type(await screen.findByLabelText("Driver name"), "Example");
+    await user.type(screen.getByLabelText("SteamID64"), "76560000000000000");
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByText("Join server"));
+    expect(await screen.findByText("Cancel join")).toBeVisible();
+    expect(invoke).toHaveBeenNthCalledWith(2, "practice", { action: { action: "prepareJoin" } });
+    expect(invoke).toHaveBeenNthCalledWith(3, "practice", {
+      action: { action: "launcherReady", since: 123 },
+    });
+    expect(invoke).toHaveBeenCalledTimes(3);
+    if (cancel) await user.click(screen.getByText("Cancel join"));
+    finish(true);
+    expect(await screen.findByText(cancel ? /Join cancelled/ : /Join requested/)).toBeVisible();
+    expect(invoke).toHaveBeenCalledTimes(cancel ? 3 : 4);
+    if (!cancel)
+      expect(invoke).toHaveBeenLastCalledWith("practice", {
+        action: expect.objectContaining({ action: "join" }),
+      });
+  },
+);
