@@ -14,7 +14,7 @@ use std::{
 };
 use zip::ZipArchive;
 const CSP: &str = "0729ccaebb403a7a6d1c40516990da8116cb5f56eea4c1fe0bdd29863a5a6ffb";
-const BAD:&str="Choose a trusted ZIP containing content/cars/<id> or content/tracks/<id>. Unsafe paths, scripts, links, duplicates and oversized packages are blocked.";
+const BAD:&str="Choose a trusted ZIP or 7z containing content/cars/<id> or content/tracks/<id>. Unsafe paths, scripts, links, duplicates and oversized packages are blocked.";
 const FAIL:&str="Mod files changed, already exist or are inaccessible. Existing content will not be overwritten.";
 const DOWNLOAD:&str="Could not verify the official CSP 0.2.11 ZIP. Check the network or download it from acstuff.club.";
 #[derive(Deserialize)]
@@ -32,12 +32,68 @@ struct Package {
     key: String,
     roots: Vec<(String, u64, u64)>,
 }
+fn supported(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".zip") || lower.ends_with(".7z")
+}
+
+// Convert to a private, unlinked ZIP stream. No archive paths are written
+// to the game until plan() has checked the same rules as a native ZIP.
+fn seven_zip(mut input: File, state: &Path) -> Result<File> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Stdio;
+    let mut signature = [0; 6];
+    input.read_exact(&mut signature).map_err(|_| BAD)?;
+    ensure(signature == [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c], BAD)?;
+    input.rewind().map_err(|_| BAD)?;
+    let path = state.join(format!(".convert-{}", std::process::id()));
+    let mut out = File::options()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|_| FAIL)?;
+    fs::remove_file(path).map_err(|_| FAIL)?;
+    let mut child = Command::new("/usr/bin/bsdtar")
+        .args([
+            "-cf",
+            "-",
+            "--format",
+            "zip",
+            "--options",
+            "zip:compression=store",
+            "-s",
+            ",^[^./][^/]*/content/,content/,",
+            "@-",
+        ])
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Install libarchive (bsdtar) to open 7z files.")?;
+    let limit = 8_589_934_592;
+    let result = std::io::copy(
+        &mut child.stdout.take().ok_or(FAIL)?.take(limit + 1),
+        &mut out,
+    );
+    if !matches!(result,Ok(n) if n<=limit) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BAD.into());
+    }
+    ensure(child.wait().map_err(|_| BAD)?.success(), BAD)?;
+    out.flush().map_err(|_| FAIL)?;
+    out.rewind().map_err(|_| FAIL)?;
+    Ok(out)
+}
 fn local(name: &str) -> Result<PathBuf> {
     ensure(
         name.len() <= 255
             && !name.starts_with('.')
             && !name.contains(['/', '\\'])
-            && name.to_ascii_lowercase().ends_with(".zip"),
+            && supported(name),
         BAD,
     )?;
     let p = downloads()?.join(name);
@@ -120,42 +176,43 @@ fn plan(archive: &mut ZipArchive<File>, csp: bool) -> Result<(Vec<String>, u64)>
         if !csp {
             ensure(
                 name.len() > root.len()
-                    && matches!(
-                        name.rsplit('.')
-                            .next()
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .as_str(),
-                        "kn5"
-                            | "ini"
-                            | "json"
-                            | "png"
-                            | "jpg"
-                            | "jpeg"
-                            | "dds"
-                            | "bmp"
-                            | "tga"
-                            | "webp"
-                            | "ai"
-                            | "aip"
-                            | "bank"
-                            | "txt"
-                            | "vao-patch"
-                            | "lut"
-                            | "acd"
-                            | "rto"
-                            | "csv"
-                            | "ksanim"
-                            | "ttf"
-                            | "ogg"
-                            | "wav"
-                            | "map"
-                            | "bin"
-                            | "kseditor"
-                            | "guid"
-                            | "knh"
-                            | "ksanim2"
-                    ),
+                    && (name.ends_with("/data/semaphore.bak")
+                        || matches!(
+                            name.rsplit('.')
+                                .next()
+                                .unwrap_or("")
+                                .to_ascii_lowercase()
+                                .as_str(),
+                            "kn5"
+                                | "ini"
+                                | "json"
+                                | "png"
+                                | "jpg"
+                                | "jpeg"
+                                | "dds"
+                                | "bmp"
+                                | "tga"
+                                | "webp"
+                                | "ai"
+                                | "aip"
+                                | "bank"
+                                | "txt"
+                                | "vao-patch"
+                                | "lut"
+                                | "acd"
+                                | "rto"
+                                | "csv"
+                                | "ksanim"
+                                | "ttf"
+                                | "ogg"
+                                | "wav"
+                                | "map"
+                                | "bin"
+                                | "kseditor"
+                                | "guid"
+                                | "knh"
+                                | "ksanim2"
+                        )),
                 BAD,
             )?;
         }
@@ -432,9 +489,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
         if let Ok(files) = fs::read_dir(downloads()?) {
             for f in files.flatten() {
                 let name = f.file_name().to_string_lossy().into_owned();
-                if name.to_ascii_lowercase().ends_with(".zip")
-                    && f.file_type().is_ok_and(|t| t.is_file())
-                {
+                if supported(&name) && f.file_type().is_ok_and(|t| t.is_file()) {
                     names.push(name)
                 }
             }
@@ -520,6 +575,9 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
     };
     let hash = digest(&mut file)?;
     ensure(name != "official-csp" || hash == CSP, DOWNLOAD)?;
+    if name.to_ascii_lowercase().ends_with(".7z") {
+        file = seven_zip(file, &state)?;
+    }
     let mut archive = ZipArchive::new(file).map_err(|_| BAD)?;
     let (roots, size) = plan(&mut archive, hash == CSP)?;
     let title = if hash == CSP {
@@ -620,6 +678,39 @@ mod tests {
         assert!(!symbols_active(&dir, &dir).unwrap());
         fs::write(dir.join("acs_publics.txt"), "invalid").unwrap();
         assert!(symbols_active(&dir, &dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    #[ignore = "requires bsdtar with 7z support"]
+    fn lfm_7z_wrapper_and_disallowed_script() {
+        let dir = std::env::temp_dir().join(format!("cm-archive-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.join("series/content/tracks/circuit");
+        fs::create_dir_all(root.join("lfm_standing/data")).unwrap();
+        fs::write(root.join("circuit.kn5"), b"model").unwrap();
+        fs::write(root.join("lfm_standing/data/semaphore.bak"), b"backup").unwrap();
+        let convert = || {
+            assert!(Command::new("/usr/bin/bsdtar")
+                .current_dir(&dir)
+                .args(["-cf", "test.7z", "--format", "7zip", "series"])
+                .status()
+                .unwrap()
+                .success());
+            let converted = seven_zip(File::open(dir.join("test.7z")).unwrap(), &dir).unwrap();
+            ZipArchive::new(converted).unwrap()
+        };
+        let mut archive = convert();
+        assert_eq!(
+            plan(&mut archive, false).unwrap().0,
+            ["content/tracks/circuit"]
+        );
+        extract(&mut archive, &dir.join("output")).unwrap();
+        assert_eq!(
+            fs::read(dir.join("output/content/tracks/circuit/circuit.kn5")).unwrap(),
+            b"model"
+        );
+        fs::write(root.join("script.lua"), b"blocked").unwrap();
+        assert!(plan(&mut convert(), false).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

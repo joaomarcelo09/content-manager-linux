@@ -537,8 +537,8 @@ export function ModsPanel() {
               </p>
             )}
             <p>
-              Choose the official CSP release or a trusted ZIP in Downloads with content/cars or
-              content/tracks folders. Existing files are protected. Review each package before
+              Choose the official CSP release or a trusted ZIP or 7z in Downloads with content/cars
+              or content/tracks folders. Existing files are protected. Review each package before
               enabling it.
             </p>
             <div className="tuneGrid">
@@ -569,7 +569,7 @@ export function ModsPanel() {
                   })
                 }
               >
-                {name === "official-csp" ? "Download & inspect CSP" : "Inspect ZIP"}
+                {name === "official-csp" ? "Download & inspect CSP" : "Inspect archive"}
               </button>
             </div>
             {plan && (
@@ -679,6 +679,9 @@ export function Online({
   const installed = library.cars.find((c) => c.id === car);
   const missing = server?.cars.filter((c) => !library.cars.some((i) => i.id === c)) ?? [];
   const needCsp = server && server.build > server.localBuild;
+  // This is a display hint only. The backend still requires one exact layout match.
+  const lfm = server?.track.match(/^(.+)-(lfm_[a-zA-Z0-9_]+)$/);
+  const hasCircuit = lfm && library.tracks.some((track) => track.id === lfm[1]);
   function select(id: string) {
     setCar(id);
     setSkin(library.cars.find((c) => c.id === id)?.children?.[0]?.id ?? "");
@@ -746,10 +749,32 @@ export function Online({
             {server.password ? "Password required" : "No password"} ·{" "}
             {server.pickup ? "Direct join" : "Booking required"}
           </p>
-          <p>
-            Track · {server.track} ·{" "}
-            {server.installed ? "Installed" : "Missing or ambiguous layout"}
-          </p>
+          {lfm ? (
+            <>
+              <p>
+                Track · {lfm[1]} · Layout · {lfm[2]} ·{" "}
+                {server.installed
+                  ? "Installed"
+                  : hasCircuit
+                    ? "Layout missing or ambiguous"
+                    : "Track missing"}
+              </p>
+              {!server.installed && (
+                <div className="warning">
+                  <p>
+                    Get the exact track package from your LFM series under DLC/content. Select its
+                    ZIP or 7z in Mods, install it, refresh the library and check the server again.
+                  </p>
+                  <External page="races">Open LFM series</External>
+                </div>
+              )}
+            </>
+          ) : (
+            <p>
+              Track · {server.track} ·{" "}
+              {server.installed ? "Installed" : "Missing or ambiguous layout"}
+            </p>
+          )}
           <p>
             Cars ·{" "}
             {missing.length ? "Missing " + missing.join(", ") : "All listed car folders found"}

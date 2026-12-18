@@ -109,3 +109,30 @@ it("rejects unsafe curves and renders valid points", () => {
   ])
     expect(() => parseCurve(invalid)).toThrow();
 });
+it("identifies a missing LFM track separately from its standing layout", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce({
+    name: "Portimao",
+    cars: ["mx5"],
+    track: "algarve_portimao_2023-lfm_standing",
+    installed: false,
+    build: 3465,
+    localBuild: 3465,
+    pickup: true,
+    password: true,
+  });
+  const user = open(
+    <Online
+      initial={link}
+      library={{ cars: [car], tracks: [], warnings: [] }}
+      generation={1}
+      confirmed
+      mods={vi.fn()}
+    />,
+  );
+  await user.click(screen.getByText("Check server"));
+  expect(
+    await screen.findByText(/algarve_portimao_2023 · Layout · lfm_standing · Track missing/),
+  ).toBeVisible();
+  expect(screen.queryByText("Join server")).toBeNull();
+  expect(invoke).toHaveBeenCalledOnce();
+});
