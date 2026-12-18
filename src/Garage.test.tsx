@@ -23,7 +23,7 @@ function open(node: React.ReactNode) {
   render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
   return userEvent.setup();
 }
-it("never connects on opening an invitation and blocks an unmet CSP requirement", async () => {
+it("automatically checks invitations and blocks an unmet CSP requirement", async () => {
   vi.mocked(invoke).mockResolvedValue({
     name: "Test",
     cars: ["mx5"],
@@ -44,7 +44,7 @@ it("never connects on opening an invitation and blocks an unmet CSP requirement"
     />,
   );
   expect(invoke).not.toHaveBeenCalled();
-  await user.click(screen.getByText("Check server"));
+
   expect(await screen.findByText(/Requires build 3465/)).toBeVisible();
   expect(screen.queryByText("Join server")).toBeNull();
   await user.click(screen.getByText("Manage required mods"));
@@ -120,7 +120,7 @@ it("identifies a missing LFM track separately from its standing layout", async (
     pickup: true,
     password: true,
   });
-  const user = open(
+  open(
     <Online
       initial={link}
       library={{ cars: [car], tracks: [], warnings: [] }}
@@ -129,7 +129,7 @@ it("identifies a missing LFM track separately from its standing layout", async (
       mods={vi.fn()}
     />,
   );
-  await user.click(screen.getByText("Check server"));
+
   expect(
     await screen.findByText(/algarve_portimao_2023 · Layout · lfm_standing · Track missing/),
   ).toBeVisible();
@@ -193,7 +193,7 @@ it("saves a local driver and pre-fills online entry without saving passwords", a
         mods={vi.fn()}
       />,
     );
-    await user.click(screen.getByText("Check server"));
+
     expect(await screen.findByLabelText("Driver name")).toHaveValue("Example");
     expect(screen.getByLabelText("SteamID64")).toHaveValue("76560000000000000");
     expect(screen.getByLabelText("Server password")).toHaveValue("");
@@ -236,10 +236,10 @@ it.each([true, false])(
         mods={vi.fn()}
       />,
     );
-    await user.click(screen.getByText("Check server"));
+
     await user.type(await screen.findByLabelText("Driver name"), "Example");
     await user.type(screen.getByLabelText("SteamID64"), "76560000000000000");
-    await user.click(screen.getByRole("checkbox"));
+    expect(screen.queryByRole("checkbox")).toBeNull();
     await user.click(screen.getByText("Join server"));
     expect(await screen.findByText("Cancel join")).toBeVisible();
     expect(invoke).toHaveBeenNthCalledWith(2, "practice", { action: { action: "prepareJoin" } });
@@ -257,3 +257,37 @@ it.each([true, false])(
       });
   },
 );
+
+it("debounces edits, ignores old responses and never joins on paste", async () => {
+  let finish!: (value: unknown) => void;
+  const late = new Promise((resolve) => {
+    finish = resolve;
+  });
+  vi.mocked(invoke)
+    .mockReturnValueOnce(late)
+    .mockResolvedValueOnce({
+      name: "New server",
+      cars: ["mx5"],
+      track: "drift",
+      installed: true,
+      pickup: true,
+    });
+  open(
+    <Online
+      initial=""
+      generation={1}
+      confirmed
+      mods={vi.fn()}
+      library={{ cars: [car], tracks: [], warnings: [] }}
+    />,
+  );
+  const field = screen.getByLabelText("Invitation");
+  fireEvent.change(field, { target: { value: link } });
+  await screen.findByText("Checking server…");
+  fireEvent.change(field, { target: { value: link.replace("28364", "28365") } });
+  expect(await screen.findByText("New server")).toBeVisible();
+  finish({ name: "Old server", cars: ["mx5"] });
+  await late;
+  expect(screen.queryByText("Old server")).toBeNull();
+  expect(invoke).toHaveBeenCalledTimes(2);
+});

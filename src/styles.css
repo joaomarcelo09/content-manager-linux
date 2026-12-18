@@ -746,8 +746,3 @@ header {
   align-items: end;
   gap: 20px;
 }
-@media (min-width: 720px) {
-  .invite {
-    grid-template-columns: 1fr auto;
-  }
-}

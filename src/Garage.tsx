@@ -701,7 +701,47 @@ export function Online({
   const [driver, setDriver] = useState(profile.driver);
   const [guid, setGuid] = useState(profile.guid);
   const [password, setPassword] = useState("");
-  const [approve, setApprove] = useState(false);
+  const [lookup, setLookup] = useState("");
+  const [retry, setRetry] = useState(0);
+  const typed = useRef(false);
+  useEffect(() => {
+    if (initial && !typed.current) setLink(initial);
+  }, [initial]);
+  useEffect(() => {
+    if (!link.trim()) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      setLookup("Checking server…");
+      try {
+        const result = await call<Server>({ action: "server", generation, link: link.trim() });
+        if (!active) return;
+        typed.current = true;
+        remember?.(`acmanager://race/online/join?ip=${result.ip}&httpPort=${result.http}`);
+        const available = library.cars.filter(
+          (c) => result.cars.includes(c.id) && c.children?.length,
+        );
+        let preferred, paint;
+        try {
+          const saved = JSON.parse(localStorage.getItem("onlineCar") ?? "null");
+          preferred = available.find((c) => c.id === saved?.car);
+          paint = preferred?.children?.find((s) => s.id === saved?.skin);
+        } catch {
+          /* Local storage is optional. */
+        }
+        const choice = preferred ?? available[0];
+        setCar(choice?.id ?? result.cars[0] ?? "");
+        setSkin(paint?.id ?? choice?.children?.[0]?.id ?? "");
+        setLookup("");
+        setServer(result);
+      } catch (e) {
+        if (active) setLookup(reason(e));
+      }
+    }, 350);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [link, generation, library, remember, retry]);
   const [submitted, setSubmitted] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const cancelled = useRef(false);
@@ -737,7 +777,6 @@ export function Online({
   function select(id: string) {
     setCar(id);
     setSkin(library.cars.find((c) => c.id === id)?.children?.[0]?.id ?? "");
-    setApprove(false);
   }
   const allowed =
     confirmed && server?.pickup && !needCsp && server.installed && !missing.length && !!skin;
@@ -747,10 +786,7 @@ export function Online({
         <h2>Online · Join a server</h2>
         <span className="eyebrow">Assetto Corsa</span>
       </div>
-      <p>
-        Paste a championship invite from Discord, or use the Join button on acstuff.ru. Checking
-        sends your IP to the server’s public /INFO endpoint. Use trusted links only.
-      </p>
+      <p>Paste a trusted invite. Automatic lookup shares your IP with the server.</p>
       <div className="invite">
         <label>
           Invitation
@@ -760,32 +796,27 @@ export function Online({
             disabled={busy}
             value={link}
             onChange={(e) => {
+              typed.current = true;
+              remember?.("");
+              setSubmitted(false);
+              setLookup("");
               setLink(e.target.value);
               setServer(undefined);
               setPassword("");
-              setApprove(false);
             }}
           />
         </label>
-        <button
-          disabled={busy || !link.trim()}
-          onClick={() =>
-            void run(async () => {
-              setServer(undefined);
-              setPassword("");
-              setSubmitted(false);
-              const result = await call<Server>({ action: "server", generation, link });
-              setServer(result);
-              remember?.(`acmanager://race/online/join?ip=${result.ip}&httpPort=${result.http}`);
-              select(
-                result.cars.find((id) => library.cars.some((c) => c.id === id)) ?? result.cars[0],
-              );
-            })
-          }
-        >
-          Check server
-        </button>
       </div>
+      {lookup && (
+        <p role="status">
+          {lookup}{" "}
+          {lookup !== "Checking server…" && (
+            <button className="secondary" onClick={() => setRetry((n) => n + 1)}>
+              Retry
+            </button>
+          )}
+        </p>
+      )}
       {server && (
         <div className="package">
           <div className="toolbar">
@@ -876,7 +907,6 @@ export function Online({
                 value={skin}
                 onChange={(e) => {
                   setSkin(e.target.value);
-                  setApprove(false);
                 }}
               >
                 {installed?.children?.map((s) => (
@@ -889,12 +919,6 @@ export function Online({
           </div>
           {allowed && (
             <>
-              <p>
-                Join opens Assetto Corsa through Steam if needed. Leave the launcher idle while
-                connecting. Save your details under Settings → Online driver. Use the driver name
-                and SteamID64 of your own signed-in Steam account. Folder checks cannot verify mod
-                versions, entry lists or server checksums.
-              </p>
               <div className="tuneGrid">
                 <label>
                   Driver name
@@ -905,7 +929,6 @@ export function Online({
                     autoComplete="off"
                     onChange={(e) => {
                       setDriver(e.target.value);
-                      setApprove(false);
                     }}
                   />
                 </label>
@@ -920,7 +943,6 @@ export function Online({
                     value={guid}
                     onChange={(e) => {
                       setGuid(e.target.value);
-                      setApprove(false);
                     }}
                   />
                 </label>
@@ -934,39 +956,21 @@ export function Online({
                       value={password}
                       onChange={(e) => {
                         setPassword(e.target.value);
-                        setApprove(false);
                       }}
                     />
                   </label>
                 )}
               </div>
-              <p>
-                Experimental online launch. Assetto Corsa receives your identity and any password in
-                a temporary private race.ini. The game and its logs may retain details. Use a
-                server-specific password. Drive restores the original file on exit if unchanged.
-              </p>
-              <label className="consent">
-                <input
-                  type="checkbox"
-                  disabled={busy}
-                  checked={approve}
-                  onChange={(e) => setApprove(e.target.checked)}
-                />
-                I verified this server and split. Start the launcher if needed, back up my settings,
-                join and restore on exit.
-              </label>
               <button
                 disabled={
                   submitted ||
                   busy ||
-                  !approve ||
                   !driver.trim() ||
                   !/^7656\d{13}$/.test(guid) ||
                   (server.password && !password)
                 }
                 onClick={() =>
                   void run(async () => {
-                    setApprove(false);
                     try {
                       if (!(await awaitLauncher())) {
                         setNotice("Join cancelled. Steam may still open the launcher.");
@@ -985,9 +989,14 @@ export function Online({
                           password,
                         },
                       });
+                      try {
+                        localStorage.setItem("onlineCar", JSON.stringify({ car, skin }));
+                      } catch {
+                        /* Optional preference. */
+                      }
                       setSubmitted(true);
                       setNotice(
-                        "Join requested. Verify the connection in game. Check Drive below for recovery.",
+                        "Join requested. Verify the connection in game. Open Drive for recovery.",
                       );
                     } finally {
                       setPassword("");
