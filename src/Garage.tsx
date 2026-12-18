@@ -486,6 +486,7 @@ export type Plan = {
   files: number;
   roots: string[];
   csp: boolean;
+  supra?: boolean;
   penalty?: boolean;
   title: string;
 };
@@ -523,6 +524,12 @@ export function PackageDetails({ plan }: { plan: Plan }) {
         </p>
       ) : (
         <code>{plan.roots.join("\n")}</code>
+      )}
+      {plan.supra && (
+        <p className="warning">
+          This Supra includes four Lua scripts that CSP runs for the dashboard, flags and LEDs, plus
+          two texture packs. Install only if you trust the source.
+        </p>
       )}
       {plan.csp && (
         <p className="warning">

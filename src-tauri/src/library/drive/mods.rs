@@ -16,6 +16,10 @@ use std::{
 };
 use zip::ZipArchive;
 const CSP: &str = "0729ccaebb403a7a6d1c40516990da8116cb5f56eea4c1fe0bdd29863a5a6ffb";
+// The LFM Supra includes four CSP display scripts and two DDS mask archives.
+// Never authorize scripts by extension or by the user-controlled package name.
+const SUPRA: &str = "67004a8ce96795dff19013c2f4fe04e1d26198d1b214c407b68d8652cf8ce295";
+const SUPRA_ROOT: &str = "content/cars/lfm_toyota_supra_gt4_cup_evo";
 const BAD:&str="Choose a trusted ZIP or 7z containing content/cars/<id> or content/tracks/<id>. Unsafe paths, scripts, links, duplicates and oversized packages are blocked.";
 const FAIL:&str="Mod files changed, already exist or are inaccessible. Existing content will not be overwritten.";
 const DOWNLOAD:&str="Could not verify the official CSP 0.2.11 ZIP. Check the network or download it from acstuff.club.";
@@ -157,10 +161,31 @@ fn wrapper(archive: &ZipArchive<impl Read + Seek>) -> Option<String> {
         .all(|n| n.starts_with(&prefix))
         .then(|| format!("{outer}/"))
 }
-fn plan(archive: &mut ZipArchive<impl Read + Seek>, csp: bool) -> Result<(Vec<String>, u64)> {
+// A bare car needs a single common folder, UI metadata, physics and a model.
+// Both inspection and extraction derive the destination from the same archive.
+fn bare_car(archive: &ZipArchive<impl Read + Seek>) -> bool {
+    let mut root = None;
+    let (mut ui, mut physics, mut model) = (false, false, false);
+    for name in archive.file_names().filter(|n| !n.ends_with('/')) {
+        let Some((id, path)) = name.split_once('/') else {
+            return false;
+        };
+        if id == "content" || *root.get_or_insert(id) != id {
+            return false;
+        }
+        ui |= path == "ui/ui_car.json";
+        physics |= matches!(path, "data.acd" | "data/car.ini");
+        model |= !path.contains('/') && path.ends_with(".kn5") && path != "collider.kn5";
+    }
+    ui && physics && model
+}
+fn plan(archive: &mut ZipArchive<impl Read + Seek>, hash: &str) -> Result<(Vec<String>, u64)> {
+    let csp = hash == CSP;
+    let car = bare_car(archive);
     ensure(archive.len() <= 40000, BAD)?;
     let prefix = wrapper(archive).unwrap_or_default();
     let mut paths = HashSet::new();
+    let mut models = HashSet::new();
     let mut roots = BTreeSet::new();
     let mut total = 0u64;
     for i in 0..archive.len() {
@@ -182,24 +207,35 @@ fn plan(archive: &mut ZipArchive<impl Read + Seek>, csp: bool) -> Result<(Vec<St
         if f.is_dir() {
             continue;
         }
-        let name = name.strip_prefix(&prefix).ok_or(BAD)?;
+        let mapped;
+        let name = if car {
+            mapped = format!("content/cars/{name}");
+            mapped.as_str()
+        } else {
+            name.strip_prefix(&prefix).ok_or(BAD)?
+        };
         let root = name
             .split('/')
             .take(if csp { 1 } else { 3 })
             .collect::<Vec<_>>()
             .join("/");
-        ensure(allowed(&root, csp), BAD)?;
+        ensure(allowed(&root,csp),"Cannot identify the mod folder. Use content/cars/<id>, content/tracks/<id> or one car folder with ui/ui_car.json, physics and a KN5 model.")?;
+        if name.to_ascii_lowercase().ends_with(".kn5") {
+            models.insert(root.clone());
+        }
         if !csp {
+            let extension = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            if matches!(extension.as_str(), "lua" | "zip") {
+                ensure(hash==SUPRA && root==SUPRA_ROOT,"This archive includes unrecognized scripts or nested ZIP files. Only the supported LFM Supra package can include these extras.")?;
+            }
             ensure(
                 name.len() > root.len()
                     && (name.ends_with("/data/semaphore.bak")
                         || matches!(
-                            name.rsplit('.')
-                                .next()
-                                .unwrap_or("")
-                                .to_ascii_lowercase()
-                                .as_str(),
-                            "kn5"
+                            extension.as_str(),
+                            "lua"
+                                | "zip"
+                                | "kn5"
                                 | "ini"
                                 | "json"
                                 | "png"
@@ -239,16 +275,9 @@ fn plan(archive: &mut ZipArchive<impl Read + Seek>, csp: bool) -> Result<(Vec<St
     ensure(!roots.is_empty() && roots.len() <= 128, BAD)?;
     if !csp {
         for root in &roots {
-            let prefix = format!(
-                "{}{}/",
-                prefix.to_ascii_lowercase(),
-                root.to_ascii_lowercase()
-            );
             ensure(
-                paths
-                    .iter()
-                    .any(|p| p.starts_with(&prefix) && p.ends_with(".kn5")),
-                BAD,
+                models.contains(root),
+                "A car or circuit is missing its KN5 model.",
             )?;
         }
     }
@@ -257,6 +286,7 @@ fn plan(archive: &mut ZipArchive<impl Read + Seek>, csp: bool) -> Result<(Vec<St
 fn extract(archive: &mut ZipArchive<impl Read + Seek>, dir: &Path) -> Result<()> {
     fs::create_dir(dir).map_err(|_| FAIL)?;
     let prefix = wrapper(archive);
+    let car = bare_car(archive);
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|_| BAD)?;
         if entry.is_dir() {
@@ -268,7 +298,11 @@ fn extract(archive: &mut ZipArchive<impl Read + Seek>, dir: &Path) -> Result<()>
         } else {
             enclosed.as_path()
         };
-        let path = dir.join(relative);
+        let path = if car {
+            dir.join("content/cars").join(relative)
+        } else {
+            dir.join(relative)
+        };
         let parent = path.parent().ok_or(BAD)?;
         fs::create_dir_all(parent).map_err(|_| FAIL)?;
         direct(parent)?;
@@ -581,7 +615,11 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
     } else {
         name.clone()
     };
-    let mut file = if let Some(path) = dropped {
+    let mut file = if name != "official-csp" {
+        let path = match dropped {
+            Some(path) => path,
+            None => local(&name)?,
+        };
         use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
         direct(&path)?;
         ensure(path.is_file() && supported(&title_name), BAD)?;
@@ -620,7 +658,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
         } else {
             input
         }
-    } else if name == "official-csp" {
+    } else {
         let cached = state.join("csp-0.2.11.zip");
         if !cached.try_exists().map_err(|_| DOWNLOAD)? {
             let tmp = state.join(format!("download-{}", std::process::id()));
@@ -651,8 +689,6 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
         }
         direct(&cached)?;
         File::open(cached).map_err(|_| DOWNLOAD)?
-    } else {
-        File::open(local(&name)?).map_err(|_| BAD)?
     };
     let hash = digest(&mut file)?;
     ensure(name != "official-csp" || hash == CSP, DOWNLOAD)?;
@@ -683,7 +719,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
     let (roots, size) = if rp {
         penalty::plan(&mut archive)?
     } else {
-        plan(&mut archive, hash == CSP)?
+        plan(&mut archive, &hash)?
     };
     let title = if rp {
         "Real Penalty 1.05.01".to_owned()
@@ -704,7 +740,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
     }
     let Some(key) = expected else {
         return Ok(
-            json!({"title":title,"digest":hash,"roots":roots,"size":size,"files":archive.len(),"csp":hash==CSP,"penalty":rp}),
+            json!({"title":title,"digest":hash,"roots":roots,"size":size,"files":archive.len(),"csp":hash==CSP,"penalty":rp,"supra":hash==SUPRA}),
         );
     };
     ensure(key == hash && key_ok(&key), FAIL)?;
@@ -739,6 +775,35 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bare_cars_need_metadata_physics_and_a_model_and_cannot_smuggle_scripts() {
+        use std::io::{Cursor, Write};
+        let make = |extra: &str| {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for name in ["example/ui/ui_car.json", "example/data.acd", extra] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(b"fixture").unwrap();
+            }
+            ZipArchive::new(zip.finish().unwrap()).unwrap()
+        };
+        let mut car = make("example/car.kn5");
+        assert_eq!(plan(&mut car, "").unwrap().0, ["content/cars/example"]);
+        assert!(plan(&mut make("example/collider.kn5"), "").is_err());
+        assert!(plan(&mut make("other/car.kn5"), "").is_err());
+        for suffix in ["lua", "zip"] {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for name in [
+                format!("{SUPRA_ROOT}/car.kn5"),
+                format!("{SUPRA_ROOT}/extension/display.{suffix}"),
+            ] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+            }
+            let mut archive = ZipArchive::new(zip.finish().unwrap()).unwrap();
+            assert!(plan(&mut archive, "different").is_err());
+        }
+    }
     #[test]
     fn dropped_zip_requires_reviewed_bytes_and_installs_only_into_fixture() {
         use std::io::Write;
@@ -869,7 +934,7 @@ mod tests {
         };
         let mut archive = convert();
         assert_eq!(
-            plan(&mut archive, false).unwrap().0,
+            plan(&mut archive, "").unwrap().0,
             ["content/tracks/circuit"]
         );
         extract(&mut archive, &dir.join("output")).unwrap();
@@ -878,7 +943,7 @@ mod tests {
             b"model"
         );
         fs::write(root.join("script.lua"), b"blocked").unwrap();
-        assert!(plan(&mut convert(), false).is_err());
+        assert!(plan(&mut convert(), "").is_err());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -922,7 +987,7 @@ mod tests {
         let mut file = File::open(std::env::var_os("CM_CSP_TEST_ZIP").unwrap()).unwrap();
         assert_eq!(digest(&mut file).unwrap(), CSP);
         let mut zip = ZipArchive::new(file).unwrap();
-        let (roots, _) = plan(&mut zip, true).unwrap();
+        let (roots, _) = plan(&mut zip, CSP).unwrap();
         assert_eq!(roots, ["dwrite.dll", "extension"]);
         let path = std::env::temp_dir().join(format!("cm-zip-{}", std::process::id()));
         extract(&mut zip, &path).unwrap();
