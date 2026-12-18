@@ -179,7 +179,25 @@ fn bare_car(archive: &ZipArchive<impl Read + Seek>) -> bool {
     }
     ui && physics && model
 }
-fn plan(archive: &mut ZipArchive<impl Read + Seek>, hash: &str) -> Result<(Vec<String>, u64)> {
+// Some track authors ship alternate racing lines alongside the active files.
+// Only skip attributed copies when the real file is present in the same layout.
+fn alternative_line(name: &str) -> Option<&str> {
+    let (base, author) = name.rsplit_once(" BY ")?;
+    (matches!(base.rsplit_once("/ai/")?.1, "fast_lane.ai" | "pit_lane.ai")
+        && !author.is_empty()
+        && author.len() <= 64
+        && author
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_ -".contains(&b)))
+    .then_some(base)
+}
+fn plan(
+    archive: &mut ZipArchive<impl Read + Seek>,
+    hash: &str,
+) -> Result<(Vec<String>, u64, BTreeSet<String>)> {
+    let mut skipped = BTreeSet::new();
+    let mut required = HashSet::new();
+    let mut lines = HashSet::new();
     let csp = hash == CSP;
     let car = bare_car(archive);
     ensure(archive.len() <= 40000, BAD)?;
@@ -207,6 +225,7 @@ fn plan(archive: &mut ZipArchive<impl Read + Seek>, hash: &str) -> Result<(Vec<S
         if f.is_dir() {
             continue;
         }
+        let raw = name;
         let mapped;
         let name = if car {
             mapped = format!("content/cars/{name}");
@@ -222,6 +241,23 @@ fn plan(archive: &mut ZipArchive<impl Read + Seek>, hash: &str) -> Result<(Vec<S
         ensure(allowed(&root,csp),"Cannot identify the mod folder. Use content/cars/<id>, content/tracks/<id> or one car folder with ui/ui_car.json, physics and a KN5 model.")?;
         if name.to_ascii_lowercase().ends_with(".kn5") {
             models.insert(root.clone());
+        }
+        if !csp && root.starts_with("content/tracks/") {
+            let alternate = alternative_line(raw);
+            if let Some(base) = alternate {
+                required.insert(base.to_owned());
+            }
+            if alternate.is_some() || name.to_ascii_lowercase().ends_with(".pdf") {
+                ensure(
+                    skipped.len() < 128,
+                    "Too many optional files in this package.",
+                )?;
+                skipped.insert(raw.to_owned());
+                continue;
+            }
+            if raw.ends_with(".ai") {
+                lines.insert(raw.to_owned());
+            }
         }
         if !csp {
             let extension = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
@@ -265,7 +301,7 @@ fn plan(archive: &mut ZipArchive<impl Read + Seek>, hash: &str) -> Result<(Vec<S
                                 | "knh"
                                 | "ksanim2"
                         )),
-                BAD,
+                &format!("Unsupported mod file: {name}. No files were installed."),
             )?;
         }
         roots.insert(root);
@@ -281,15 +317,23 @@ fn plan(archive: &mut ZipArchive<impl Read + Seek>, hash: &str) -> Result<(Vec<S
             )?;
         }
     }
-    Ok((roots.into_iter().collect(), total))
+    ensure(
+        required.is_subset(&lines),
+        "An alternate AI line is present without the active .ai file for that layout.",
+    )?;
+    Ok((roots.into_iter().collect(), total, skipped))
 }
-fn extract(archive: &mut ZipArchive<impl Read + Seek>, dir: &Path) -> Result<()> {
+fn extract(
+    archive: &mut ZipArchive<impl Read + Seek>,
+    dir: &Path,
+    skipped: &BTreeSet<String>,
+) -> Result<()> {
     fs::create_dir(dir).map_err(|_| FAIL)?;
     let prefix = wrapper(archive);
     let car = bare_car(archive);
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|_| BAD)?;
-        if entry.is_dir() {
+        if entry.is_dir() || skipped.contains(entry.name()) {
             continue;
         }
         let enclosed = entry.enclosed_name().ok_or(BAD)?;
@@ -716,8 +760,9 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
         Box::new(file)
     };
     let mut archive = ZipArchive::new(source).map_err(|_| BAD)?;
-    let (roots, size) = if rp {
-        penalty::plan(&mut archive)?
+    let (roots, size, skipped) = if rp {
+        let (roots, size) = penalty::plan(&mut archive)?;
+        (roots, size, BTreeSet::new())
     } else {
         plan(&mut archive, &hash)?
     };
@@ -740,7 +785,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
     }
     let Some(key) = expected else {
         return Ok(
-            json!({"title":title,"digest":hash,"roots":roots,"size":size,"files":archive.len(),"csp":hash==CSP,"penalty":rp,"supra":hash==SUPRA}),
+            json!({"title":title,"digest":hash,"roots":roots,"size":size,"files":archive.len()-skipped.len(),"skipped":skipped,"csp":hash==CSP,"penalty":rp,"supra":hash==SUPRA}),
         );
     };
     ensure(key == hash && key_ok(&key), FAIL)?;
@@ -749,7 +794,7 @@ pub(super) fn run(request: Operation, game: &Path, guard: &Store) -> Result<Valu
     direct(&holding)?;
     let dir = holding.join(&key);
     ensure(!dir.try_exists().map_err(|_| FAIL)?, FAIL)?;
-    if let Err(e) = extract(&mut archive, &dir) {
+    if let Err(e) = extract(&mut archive, &dir, &skipped) {
         let _ = fs::remove_dir_all(&dir);
         return Err(e);
     }
@@ -932,12 +977,26 @@ mod tests {
             let converted = seven_zip(File::open(dir.join("test.7z")).unwrap(), &dir).unwrap();
             ZipArchive::new(converted).unwrap()
         };
+        fs::create_dir_all(root.join("full_lfm/ai")).unwrap();
+        fs::write(root.join("notes.pdf"), b"doc").unwrap();
+        fs::write(root.join("full_lfm/ai/fast_lane.ai BY AUTHOR"), b"alt").unwrap();
+        assert!(plan(&mut convert(), "").is_err());
+        fs::write(root.join("full_lfm/ai/fast_lane.ai"), b"active").unwrap();
         let mut archive = convert();
+        let (roots, size, skipped) = plan(&mut archive, "").unwrap();
+        assert_eq!(roots, ["content/tracks/circuit"]);
+        assert_eq!(skipped.len(), 2);
+        assert_eq!(size, 17);
+        extract(&mut archive, &dir.join("output"), &skipped).unwrap();
+        let installed = dir.join("output/content/tracks/circuit");
+        assert!(!installed.join("notes.pdf").exists());
+        assert!(!installed
+            .join("full_lfm/ai/fast_lane.ai BY AUTHOR")
+            .exists());
         assert_eq!(
-            plan(&mut archive, "").unwrap().0,
-            ["content/tracks/circuit"]
+            fs::read(installed.join("full_lfm/ai/fast_lane.ai")).unwrap(),
+            b"active"
         );
-        extract(&mut archive, &dir.join("output")).unwrap();
         assert_eq!(
             fs::read(dir.join("output/content/tracks/circuit/circuit.kn5")).unwrap(),
             b"model"
@@ -987,10 +1046,10 @@ mod tests {
         let mut file = File::open(std::env::var_os("CM_CSP_TEST_ZIP").unwrap()).unwrap();
         assert_eq!(digest(&mut file).unwrap(), CSP);
         let mut zip = ZipArchive::new(file).unwrap();
-        let (roots, _) = plan(&mut zip, CSP).unwrap();
+        let (roots, _, skipped) = plan(&mut zip, CSP).unwrap();
         assert_eq!(roots, ["dwrite.dll", "extension"]);
         let path = std::env::temp_dir().join(format!("cm-zip-{}", std::process::id()));
-        extract(&mut zip, &path).unwrap();
+        extract(&mut zip, &path, &skipped).unwrap();
         assert_eq!(build(&path), 3465);
         let file = path.join("extension/config/data_alt_mapping.ini");
         let original = fs::read(&file).unwrap();

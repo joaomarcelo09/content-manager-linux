@@ -486,6 +486,7 @@ export type Plan = {
   files: number;
   roots: string[];
   csp: boolean;
+  skipped?: string[];
   supra?: boolean;
   penalty?: boolean;
   title: string;
@@ -524,6 +525,12 @@ export function PackageDetails({ plan }: { plan: Plan }) {
         </p>
       ) : (
         <code>{plan.roots.join("\n")}</code>
+      )}
+      {!!plan.skipped?.length && (
+        <details>
+          <summary>{plan.skipped.length} optional files will stay in the archive</summary>
+          <code>{plan.skipped.join("\n")}</code>
+        </details>
       )}
       {plan.supra && (
         <p className="warning">
