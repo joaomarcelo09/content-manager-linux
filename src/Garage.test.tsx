@@ -321,3 +321,38 @@ it("saves the selected resolution, scaling and 40 FPS as a 25 ms interval", asyn
     },
   });
 });
+it("filters CSP controls and stages defaults without saving", async () => {
+  vi.mocked(invoke).mockResolvedValue({
+    file: "smart_shadows.ini",
+    values: { "BASIC.ENABLED": "0", "BASIC.OPACITY2": "0.7" },
+    controls: {
+      "BASIC.ENABLED": { description: "Active", spec: "0,1", default: "1", hint: "1 or 0" },
+      "BASIC.OPACITY2": {
+        description: "Opacity",
+        spec: "0:1:0",
+        default: "1",
+        hint: "from 0 to 1",
+      },
+    },
+    revision: "s",
+    writable: true,
+  });
+  const user = open(<Settings csp />);
+  await user.type(await screen.findByLabelText("Search this module"), "opacity");
+  expect(screen.queryByLabelText("Active")).toBeNull();
+  await user.click(screen.getByText("Load module defaults"));
+  expect(screen.getByRole("slider")).toHaveValue("1");
+  expect(invoke).toHaveBeenCalledOnce();
+  await user.click(screen.getByText("Back up & save"));
+  expect(invoke).toHaveBeenCalledWith("practice", {
+    action: {
+      action: "settings",
+      group: "smartShadows",
+      request: {
+        operation: "save",
+        revision: "s",
+        changes: { "BASIC.ENABLED": "1", "BASIC.OPACITY2": "1" },
+      },
+    },
+  });
+});

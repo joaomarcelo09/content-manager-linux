@@ -1,3 +1,4 @@
+import { Csp, modules, type Controls } from "./Csp";
 import { Video } from "./Video";
 import { DriverProfile, readDriver } from "./DriverProfile";
 import { invoke } from "@tauri-apps/api/core";
@@ -65,6 +66,7 @@ type GroupData = {
   revision: string;
   writable: boolean;
   restore?: string;
+  controls?: Controls;
   filters?: string[];
   curves: string[];
   conflict?: string;
@@ -76,13 +78,6 @@ const groups: Record<string, string> = {
   assists: "Assists",
   audio: "Audio",
   video: "Video",
-};
-const modules: Record<string, string> = {
-  weatherFx: "WeatherFX",
-  lightingFx: "Lighting FX",
-  grassFx: "Grass FX",
-  extraFx: "Extra FX",
-  graphics: "Graphics adjustments",
 };
 const labels: Record<string, string> = {
   "STEER.LOCK": "Steering lock (°)",
@@ -242,7 +237,12 @@ function Editor({ group }: { group: string }) {
       </>
     );
   const disabled = busy || !data.writable || data.pending;
-  const change = (key: string, value: string) => setChanges((old) => ({ ...old, [key]: value }));
+  const change = (key: string, value: string) =>
+    setChanges((old) => {
+      const next = { ...old, [key]: value };
+      if (value === data.values[key]) delete next[key];
+      return next;
+    });
   const points = imported?.points ?? lut.data;
   const wheel =
     values["HEADER.INPUT_METHOD"] === "WHEEL" &&
@@ -287,7 +287,9 @@ function Editor({ group }: { group: string }) {
         </>
       )}
       <fieldset disabled={disabled}>
-        {group === "video" ? (
+        {modules[group] ? (
+          <Csp group={group} controls={data.controls ?? {}} values={values} change={change} />
+        ) : group === "video" ? (
           <Video key={data.revision} values={values} change={change} filters={data.filters ?? []} />
         ) : group === "feedback" ? (
           <>
@@ -429,20 +431,38 @@ function Editor({ group }: { group: string }) {
   );
 }
 export function Settings({ csp = false }: { csp?: boolean }) {
-  const tabs = csp ? modules : groups;
+  const tabs = csp ? modules : { ...groups, driver: "Online driver", csp: "Custom Shaders Patch" };
   const [group, setGroup] = useState(Object.keys(tabs)[0]);
   return (
     <section className="garage">
       <h2>{csp ? "Custom Shaders Patch" : "Assetto Corsa settings"}</h2>
-      {!csp && <DriverProfile />}
-      <div className="segmented">
-        {Object.entries(tabs).map(([id, title]) => (
-          <button key={id} aria-pressed={id === group} onClick={() => setGroup(id)}>
-            {title}
-          </button>
-        ))}
-      </div>
-      <Editor key={group} group={group} />
+      {csp ? (
+        <label>
+          Module
+          <select value={group} onChange={(e) => setGroup(e.target.value)}>
+            {Object.entries(modules).map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <div className="segmented">
+          {Object.entries(tabs).map(([id, title]) => (
+            <button key={id} aria-pressed={id === group} onClick={() => setGroup(id)}>
+              {title}
+            </button>
+          ))}
+        </div>
+      )}
+      {group === "driver" ? (
+        <DriverProfile />
+      ) : group === "csp" ? (
+        <Settings csp />
+      ) : (
+        <Editor key={group} group={group} />
+      )}
     </section>
   );
 }

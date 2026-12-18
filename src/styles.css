@@ -746,3 +746,30 @@ header {
   align-items: end;
   gap: 20px;
 }
+.garage .cspFields {
+  align-items: stretch;
+}
+.cspField {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  background: #181a21;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.cspField small {
+  color: #b9bdcb;
+  line-height: 1.5;
+}
+.cspField .secondary {
+  font-size: 0.8rem;
+  align-self: flex-start;
+  margin-top: auto;
+  padding: 6px 10px;
+}
+.garage summary {
+  cursor: pointer;
+  font-weight: 600;
+}
