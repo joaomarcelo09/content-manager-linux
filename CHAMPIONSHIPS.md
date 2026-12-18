@@ -18,11 +18,13 @@ Open [LFM races](https://lowfuelmotorsport.com/racing/official) in your browser.
 
 ## Mods
 
+Drop up to 16 local ZIP or 7z files onto any tab. The app scans each archive in turn and displays its destinations, entry count and unpacked size. Check the source and review any executable code warnings. **Install & enable** applies only to the displayed archive. Skip moves to the next package, and Cancel all dismisses pending reviews. The app refreshes the library after installation. If you change an archive or its review expires, drop it again. The scan checks structure and supported file types. It cannot certify that a mod is safe.
+
 Close the game and launcher first. Confirm the destination, open Mods and choose Download & inspect CSP. The app checks the official [CSP 0.2.11 archive](https://acstuff.club/patch/) against a pinned SHA-256 digest. Review the package and choose Install & enable only if you trust the code. The app uses the dwrite override for its own simulator launches when CSP is detected. Global Steam options are unchanged.
 
-Alternatively put a trusted ZIP or 7z archive in ~/Downloads. The 7z importer uses /usr/bin/bsdtar from libarchive and accepts a single outer folder above content. It needs temporary space for the uncompressed files. Each car or track must be a new folder under content/cars or content/tracks containing a KN5 model. Unrecognized scripted mods, arbitrary DLLs, overlays, RAR and replacement of existing folders are unsupported. Package moves are reversible. Disable parks the managed roots in .cm-addons inside the game installation. Enable moves them back. A changed folder identity or a name collision blocks the move. The installer retains disabled files and the downloaded patch archive. It does not manage an existing third-party installation.
+The Mods picker also lists trusted archives you place in ~/Downloads. Both formats accept a single outer folder above content. The 7z importer uses /usr/bin/bsdtar from libarchive. Allow temporary disk space for a private installation copy and for uncompressed 7z contents. Each car or track must be a new folder under content/cars or content/tracks containing a KN5 model. Unrecognized scripted mods, arbitrary DLLs, overlays, RAR and replacement of existing folders are unsupported. Package moves are reversible. Disable parks the managed roots in .cm-addons inside the game installation. Enable moves them back. A changed folder identity or a name collision blocks the move. The installer retains disabled files and the downloaded patch archive. It does not manage an existing third-party installation.
 
-The CSP panel edits BASIC.ENABLED in the installed WeatherFX, Lighting FX, Grass FX, Extra FX and Graphics Adjustments configuration files. Per-user CSP overrides may take precedence.
+The CSP panel edits the installed module configuration files. Per-user CSP overrides may take precedence.
 
 ### Real Penalty
 

@@ -1,3 +1,4 @@
+import { ArchiveDrops } from "./ArchiveDrops";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -391,6 +392,7 @@ export default function App() {
       </header>
       <main ref={main} className="wrap">
         <Library />
+        {"__TAURI_INTERNALS__" in window && <ArchiveDrops />}
       </main>
     </>
   );

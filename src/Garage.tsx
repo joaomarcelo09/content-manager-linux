@@ -480,7 +480,7 @@ export function Settings({ csp = false }: { csp?: boolean }) {
     </section>
   );
 }
-type Plan = {
+export type Plan = {
   digest: string;
   size: number;
   files: number;
@@ -505,8 +505,33 @@ type Mods = {
     partial: boolean;
   }[];
 };
-function mod<T>(operation: string, extra: Record<string, unknown> = {}) {
+export function mod<T>(operation: string, extra: Record<string, unknown> = {}) {
   return call<T>({ action: "mods", request: { operation, ...extra } });
+}
+export function PackageDetails({ plan }: { plan: Plan }) {
+  return (
+    <>
+      {" "}
+      <strong>{plan.title}</strong>
+      <p>
+        {plan.files} entries · {(plan.size / 1048576).toFixed(1)} MiB extracted
+      </p>
+      {plan.penalty ? (
+        <p className="warning">
+          Installs Real Penalty and 22 icons, backs up python.ini and enables the app. This plugin
+          lets servers supply compiled code that runs on your computer. Only join servers you trust.
+        </p>
+      ) : (
+        <code>{plan.roots.join("\n")}</code>
+      )}
+      {plan.csp && (
+        <p className="warning">
+          This installs third-party executable code in the game. Drive enables the Proton dwrite
+          override for launches from this app. Check compatibility before racing.
+        </p>
+      )}
+    </>
+  );
 }
 export function ModsPanel() {
   const { busy, run, feedback, setNotice } = useTask();
@@ -589,9 +614,8 @@ export function ModsPanel() {
               </p>
             )}
             <p>
-              Choose the official CSP release or a trusted ZIP or 7z in Downloads with content/cars
-              or content/tracks folders. Real Penalty 1.05.01 from the author’s ZIP is also
-              supported. Existing files are protected. Review each package before enabling it.
+              Drop ZIP or 7z files anywhere in the app to scan them. You can also choose an archive
+              from Downloads or the official CSP release below.
             </p>
             <div className="tuneGrid">
               <label>
@@ -626,25 +650,7 @@ export function ModsPanel() {
             </div>
             {plan && (
               <div className="package">
-                <strong>{plan.title}</strong>
-                <p>
-                  {plan.files} entries · {(plan.size / 1048576).toFixed(1)} MiB extracted
-                </p>
-                {plan.penalty ? (
-                  <p className="warning">
-                    Installs Real Penalty and 22 icons, backs up python.ini and enables the app.
-                    This plugin lets servers supply compiled code that runs on your computer. Only
-                    join servers you trust.
-                  </p>
-                ) : (
-                  <code>{plan.roots.join("\n")}</code>
-                )}
-                {plan.csp && (
-                  <p className="warning">
-                    This installs third-party executable code in the game. Drive enables the Proton
-                    dwrite override for launches from this app. Check compatibility before racing.
-                  </p>
-                )}
+                <PackageDetails plan={plan} />
                 <div className="driveActions">
                   <button
                     disabled={busy || !data.writable}

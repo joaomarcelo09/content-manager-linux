@@ -773,3 +773,49 @@ header {
   cursor: pointer;
   font-weight: 600;
 }
+.dropTarget {
+  position: fixed;
+  inset: 14px;
+  z-index: 1000;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 10px;
+  background: rgba(16, 17, 21, 0.94);
+  border: 2px dashed var(--accent);
+  border-radius: 18px;
+  pointer-events: none;
+}
+.dropTarget strong {
+  font-size: 1.6rem;
+}
+.dropReview {
+  width: min(560px, 92vw);
+  max-height: 85vh;
+  overflow: auto;
+  background: #1b1c24;
+  color: inherit;
+  border: 1px solid #484b58;
+  border-top: 4px solid var(--accent);
+  border-radius: 14px;
+  padding: 24px;
+  box-shadow: 0 25px 70px #0009;
+}
+.dropReview::backdrop {
+  background: #08090dcc;
+}
+.dropReview h2 {
+  margin: 0;
+}
+.dropReview .driveActions {
+  justify-content: flex-end;
+  margin-bottom: 0;
+}
+.dropReview .driveActions button:not(.secondary) {
+  background: var(--accent);
+  color: #101115;
+}
+.dropReview code {
+  max-height: 30vh;
+  overflow: auto;
+}
