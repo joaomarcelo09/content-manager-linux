@@ -231,6 +231,10 @@ pub(super) fn edit(bytes: &[u8], fields: &[&str], changes: &Values) -> Result<(V
         let s = raw.trim();
         if s.starts_with('[') {
             section = s
+                .split([';', '#'])
+                .next()
+                .ok_or(INVALID)?
+                .trim_end()
                 .strip_prefix('[')
                 .and_then(|v| v.strip_suffix(']'))
                 .ok_or(INVALID)?
@@ -530,6 +534,12 @@ mod tests {
     }
     #[test]
     fn preserves_comments() {
+        assert!(edit(
+            b"[AIRYDISC] ; inline heading comment\r\n",
+            &[],
+            &Values::new()
+        )
+        .is_ok());
         let input = b"\xef\xbb\xbf[STEER] \r\nFF_GAIN = 1  ; value\r\nOTHER=4\n";
         let fields = Group::Controls.fields();
         let changes = Values::from([("STEER.FF_GAIN".into(), "0.5".into())]);
@@ -538,5 +548,106 @@ mod tests {
             b"\xef\xbb\xbf[STEER] \r\nFF_GAIN = 0.5  ; value\r\nOTHER=4\n"
         );
         assert!(edit(b"[STEER]\nFF_GAIN=1\nff_gain=0", fields, &changes).is_err())
+    }
+}
+
+#[test]
+#[ignore = "Integration check on temporary copies of local AC settings with the launcher closed"]
+fn copied_settings() {
+    use std::{os::unix::fs::DirBuilderExt, time::SystemTime};
+    let apps = std::path::PathBuf::from(std::env::var_os("CM_TEST_APPS").unwrap());
+    let source = apps.join("common/assettocorsa");
+    let cfg =
+        apps.join("compatdata/244210/pfx/drive_c/users/steamuser/Documents/Assetto Corsa/cfg");
+    let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        "cm-settings-{}",
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap()
+        }
+    }
+    let _cleanup = Temp(root.clone());
+    for file in ["video.ini", "launcher.ini"] {
+        fs::copy(cfg.join(file), root.join(file)).unwrap();
+    }
+    for file in [
+        "dwrite.dll",
+        "extension/config/data_manifest.ini",
+        "extension/config/grass_fx.ini",
+        "system/cfg/ppfilters/default_dark.ini",
+    ] {
+        let dest = root.join(file);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::copy(source.join(file), dest).unwrap();
+    }
+    let call = |group, op| {
+        run(
+            group,
+            op,
+            &Store::open(root.join("state"), root.join("race.ini")).unwrap(),
+            &root,
+        )
+        .unwrap()
+    };
+    for (group, key, choices, file) in [
+        (
+            Group::Video,
+            "VIDEO.FPS_CAP_MS",
+            ["20.000000", "25.000000"],
+            "video.ini",
+        ),
+        (
+            Group::GrassFx,
+            "BASIC.QUALITY",
+            ["1", "2"],
+            "extension/config/grass_fx.ini",
+        ),
+        (
+            Group::Exposure,
+            "AUTO_EXPOSURE.TARGET",
+            ["0.33", "0.25"],
+            "system/cfg/ppfilters/default_dark.ini",
+        ),
+    ] {
+        let before = fs::read(root.join(file)).unwrap();
+        let launcher = fs::read(root.join("launcher.ini")).unwrap();
+        let data = call(group, Operation::Load);
+        let value = choices.iter().find(|v| data["values"][key] != **v).unwrap();
+        let mut changes = Values::from([(key.to_owned(), value.to_string())]);
+        if matches!(group, Group::Video) {
+            changes.insert("CM_LINUX.SCALER".into(), "fit".into());
+        }
+        call(
+            group,
+            Operation::Save {
+                revision: data["revision"].as_str().unwrap().into(),
+                changes,
+                curve: None,
+            },
+        );
+        let changed = call(group, Operation::Load);
+        assert_eq!(changed["values"][key], *value);
+        if matches!(group, Group::Video) {
+            let bytes = fs::read(root.join("launcher.ini")).unwrap();
+            assert_eq!(
+                edit(&bytes, &["SAVED.FPS_CAP"], &Values::new()).unwrap().0["SAVED.FPS_CAP"],
+                video::fps(value).unwrap().to_string()
+            );
+        }
+        call(
+            group,
+            Operation::Restore {
+                key: changed["restore"].as_str().unwrap().into(),
+            },
+        );
+        assert!(fs::read(root.join(file)).unwrap() == before);
+        assert!(fs::read(root.join("launcher.ini")).unwrap() == launcher);
     }
 }
