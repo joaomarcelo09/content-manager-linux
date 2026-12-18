@@ -1,3 +1,4 @@
+mod csp;
 mod video;
 use super::{
     busy_process, processes,
@@ -28,6 +29,20 @@ pub(crate) enum Group {
     GrassFx,
     ExtraFx,
     Graphics,
+    General,
+    SmartShadows,
+    ParticlesFx,
+    ReflectionsFx,
+    SmartMirror,
+    FakeShadowsFx,
+    FfbTweaks,
+    TyresFx,
+    WindscreenFx,
+    BrakediscFx,
+    Neck,
+    TrackAdjustments,
+    Gui,
+    DxgiTweaks,
 }
 impl Group {
     fn file(self) -> &'static str {
@@ -42,13 +57,24 @@ impl Group {
             Self::GrassFx => "grass_fx.ini",
             Self::ExtraFx => "extra_fx.ini",
             Self::Graphics => "graphics_adjustments.ini",
+            Self::General => "general.ini",
+            Self::SmartShadows => "smart_shadows.ini",
+            Self::ParticlesFx => "particles_fx.ini",
+            Self::ReflectionsFx => "reflections_fx.ini",
+            Self::SmartMirror => "smart_mirror.ini",
+            Self::FakeShadowsFx => "fake_shadows_fx.ini",
+            Self::FfbTweaks => "ffb_tweaks.ini",
+            Self::TyresFx => "tyres_fx.ini",
+            Self::WindscreenFx => "windscreen_fx.ini",
+            Self::BrakediscFx => "brakedisc_fx.ini",
+            Self::Neck => "neck.ini",
+            Self::TrackAdjustments => "track_adjustments.ini",
+            Self::Gui => "gui.ini",
+            Self::DxgiTweaks => "dxgi_tweaks.ini",
         }
     }
     fn fields(self) -> &'static [&'static str] {
         match self {
-            Self::WeatherFx | Self::LightingFx | Self::GrassFx | Self::ExtraFx | Self::Graphics => {
-                &["BASIC.ENABLED"]
-            }
             Self::Controls => &[
                 "HEADER.INPUT_METHOD",
                 "STEER.JOY",
@@ -89,6 +115,7 @@ impl Group {
                 "ASSISTS.TRACTION_CONTROL",
                 "ASSISTS.STABILITY_CONTROL",
             ],
+            _ => &[],
         }
     }
 }
@@ -292,8 +319,12 @@ pub(super) fn closed() -> Result<bool> {
 pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Result<Value> {
     guard.acquire()?;
     let extension = game.join("extension/config");
-    let folder = if group.fields() == ["BASIC.ENABLED"] {
-        ensure(super::mods::build(game) > 0, "Enable CSP first.")?;
+    let module = group.fields().is_empty();
+    let folder = if module {
+        ensure(
+            super::mods::build(game) == 3465,
+            "This settings catalog requires CSP 0.2.11 (build 3465).",
+        )?;
         &extension
     } else {
         guard.target.parent().ok_or(INVALID)?
@@ -303,6 +334,17 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
     let store = Store::open(guard.directory().join(file), folder.join(file))?;
     store.acquire()?;
     let (stamp, bytes) = store.snapshot()?;
+    let controls = if module {
+        csp::controls(file, &bytes)?
+    } else {
+        BTreeMap::new()
+    };
+    let keys = controls.keys().copied().collect::<Vec<_>>();
+    let fields = if module {
+        keys.as_slice()
+    } else {
+        group.fields()
+    };
     let video = matches!(group, Group::Video);
     let paired = if video {
         Some(video::launcher(guard)?.snapshot()?.0)
@@ -318,7 +360,7 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
             .is_none_or(|r| matches!(r.phase.as_str(), "restored" | "kept"));
     match op {
         Operation::Load => {
-            let (values, _) = edit(&bytes, group.fields(), &Values::new())?;
+            let (values, _) = edit(&bytes, fields, &Values::new())?;
             let mut curves = vec![];
             if matches!(group, Group::Feedback) {
                 for item in fs::read_dir(folder).map_err(|_| INVALID)?.flatten() {
@@ -340,7 +382,7 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
                 }
             }
             Ok(
-                json!({"filters":filters,"file":file,"values":values,"curves":curves,"revision":revision,"writable":writable,"restore":restore,"conflict":conflict,"pending":pending}),
+                json!({"controls":controls,"filters":filters,"file":file,"values":values,"curves":curves,"revision":revision,"writable":writable,"restore":restore,"conflict":conflict,"pending":pending}),
             )
         }
         Operation::Curve { name } => {
@@ -376,7 +418,10 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
             ensure(expected == revision, CHANGED)?;
             ensure(
                 changes.iter().all(|(k, v)| {
-                    group.fields().contains(&k.as_str())
+                    if module {
+                        return controls.get(k.as_str()).is_some_and(|f| f.accepts(v));
+                    }
+                    fields.contains(&k.as_str())
                         && if k == "POST_PROCESS.FILTER" {
                             filters.contains(v)
                         } else {
@@ -392,7 +437,7 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
                         && changes.get("HEADER.ENABLED").is_some_and(|v| v == "1"),
                     CURVE,
                 )?;
-                let (existing, _) = edit(&bytes, group.fields(), &changes)?;
+                let (existing, _) = edit(&bytes, fields, &changes)?;
                 ensure(existing.contains_key("LUT.CURVE"), INVALID)?;
                 ensure(
                     record
@@ -409,7 +454,7 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
                     video::complete(&bytes, group.fields(), &changes)?,
                 )
             } else {
-                edit(&bytes, group.fields(), &changes)?
+                edit(&bytes, fields, &changes)?
             };
             values.extend(changes);
             if matches!(group, Group::Feedback)
