@@ -1,3 +1,4 @@
+import { Video } from "./Video";
 import { DriverProfile, readDriver } from "./DriverProfile";
 import { invoke } from "@tauri-apps/api/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -64,6 +65,7 @@ type GroupData = {
   revision: string;
   writable: boolean;
   restore?: string;
+  filters?: string[];
   curves: string[];
   conflict?: string;
   pending: boolean;
@@ -285,7 +287,9 @@ function Editor({ group }: { group: string }) {
         </>
       )}
       <fieldset disabled={disabled}>
-        {group === "feedback" ? (
+        {group === "video" ? (
+          <Video key={data.revision} values={values} change={change} filters={data.filters ?? []} />
+        ) : group === "feedback" ? (
           <>
             <label>
               Force feedback processing
@@ -373,7 +377,10 @@ function Editor({ group }: { group: string }) {
       <div className="driveActions">
         <button
           disabled={
-            disabled || (!Object.keys(changes).length && !imported) || (mode === "LUT" && !points)
+            disabled ||
+            changes["VIDEO.FPS_CAP_MS"] === "" ||
+            (!Object.keys(changes).length && !imported) ||
+            (mode === "LUT" && !points)
           }
           onClick={() =>
             void run(async () => {

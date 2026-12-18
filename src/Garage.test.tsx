@@ -291,3 +291,33 @@ it("debounces edits, ignores old responses and never joins on paste", async () =
   expect(screen.queryByText("Old server")).toBeNull();
   expect(invoke).toHaveBeenCalledTimes(2);
 });
+it("saves the selected resolution, scaling and 40 FPS as a 25 ms interval", async () => {
+  vi.mocked(invoke).mockResolvedValue({
+    file: "video.ini",
+    values: { "VIDEO.WIDTH": "1280", "VIDEO.HEIGHT": "720", "VIDEO.FPS_CAP_MS": "0" },
+    revision: "v",
+    writable: true,
+  });
+  const user = open(<Settings />);
+  await user.click(screen.getByText("Video"));
+  await user.selectOptions(await screen.findByLabelText("Resolution"), "1600×900");
+  await user.selectOptions(screen.getByLabelText("Scaling"), "fit");
+  await user.selectOptions(screen.getByLabelText("FPS limit"), "40");
+  await user.click(screen.getByText("Back up & save"));
+  expect(invoke).toHaveBeenCalledWith("practice", {
+    action: {
+      action: "settings",
+      group: "video",
+      request: {
+        operation: "save",
+        revision: "v",
+        changes: {
+          "VIDEO.WIDTH": "1600",
+          "VIDEO.HEIGHT": "900",
+          "VIDEO.FPS_CAP_MS": "25.000000",
+          "CM_LINUX.SCALER": "fit",
+        },
+      },
+    },
+  });
+});

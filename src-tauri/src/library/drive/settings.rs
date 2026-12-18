@@ -1,3 +1,4 @@
+mod video;
 use super::{
     busy_process, processes,
     store::{self, ensure, Result, Store},
@@ -78,15 +79,7 @@ impl Group {
                 "LEVELS.UISOUNDS",
                 "LEVELS.SURFACES",
             ],
-            Self::Video => &[
-                "VIDEO.FULLSCREEN",
-                "VIDEO.VSYNC",
-                "VIDEO.WIDTH",
-                "VIDEO.HEIGHT",
-                "EFFECTS.FXAA",
-                "ASSETTOCORSA.HIDE_ARMS",
-                "ASSETTOCORSA.HIDE_STEER",
-            ],
+            Self::Video => video::FIELDS,
             Self::Assists => &[
                 "ASSISTS.IDEAL_LINE",
                 "ASSISTS.AUTO_BLIP",
@@ -151,6 +144,21 @@ fn validate(field: &str, value: &str) -> bool {
         "BRAKES.GAMMA" | "GAMMA.VALUE" => number(0.5, 4.0),
         "HEADER.TYPE" => matches!(value, "GAMMA" | "LUT"),
         "LUT.CURVE" => valid_filename(value),
+        "VIDEO.FPS_CAP_MS" => video::fps(value).is_some(),
+        "CM_LINUX.SCALER" => matches!(value, "auto" | "fit" | "fill" | "stretch" | "integer"),
+        "CM_LINUX.FILTER" => matches!(value, "linear" | "nearest" | "fsr" | "nis"),
+        "CM_LINUX.WINDOW" => matches!(value, "fullscreen" | "borderless" | "windowed"),
+        "CM_LINUX.REFRESH" => value == "0" || integer(30, 360),
+        "VIDEO.AASAMPLES" => matches!(value, "1" | "2" | "4"),
+        "VIDEO.ANISOTROPIC" => matches!(value, "0" | "1" | "2" | "4" | "8" | "16"),
+        "VIDEO.SHADOW_MAP_SIZE" => matches!(value, "512" | "1024" | "2048" | "4096"),
+        "CUBEMAP.SIZE" => matches!(value, "0" | "512" | "1024" | "2048"),
+        "MIRROR.SIZE" => matches!(value, "0" | "512" | "1024"),
+        "EFFECTS.FXAA" | "CUBEMAP.FACES_PER_FRAME" => integer(0, 6),
+        "ASSETTOCORSA.WORLD_DETAIL" | "POST_PROCESS.QUALITY" => integer(0, 5),
+        "POST_PROCESS.GLARE" | "POST_PROCESS.DOF" | "EFFECTS.SMOKE" => integer(0, 5),
+        "EFFECTS.MOTION_BLUR" => integer(0, 12),
+        "SATURATION.LEVEL" => integer(0, 120),
         "VIDEO.WIDTH" => integer(640, 7680),
         "VIDEO.HEIGHT" => integer(480, 4320),
         "ASSISTS.ABS" | "ASSISTS.TRACTION_CONTROL" => integer(0, 2),
@@ -295,7 +303,14 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
     let store = Store::open(guard.directory().join(file), folder.join(file))?;
     store.acquire()?;
     let (stamp, bytes) = store.snapshot()?;
-    let revision = store.token(&stamp, &file)?;
+    let video = matches!(group, Group::Video);
+    let paired = if video {
+        Some(video::launcher(guard)?.snapshot()?.0)
+    } else {
+        None
+    };
+    let filters = if video { video::filters(game) } else { vec![] };
+    let revision = store.token(&stamp, &(file, &paired))?;
     let record = store.record()?;
     let writable = closed()?
         && guard
@@ -325,7 +340,7 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
                 }
             }
             Ok(
-                json!({"file":file,"values":values,"curves":curves,"revision":revision,"writable":writable,"restore":restore,"conflict":conflict,"pending":pending}),
+                json!({"filters":filters,"file":file,"values":values,"curves":curves,"revision":revision,"writable":writable,"restore":restore,"conflict":conflict,"pending":pending}),
             )
         }
         Operation::Curve { name } => {
@@ -342,6 +357,10 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
             )?;
             let mut r = record.ok_or(CHANGED)?;
             ensure(r.key == key && r.phase != "restored", CHANGED)?;
+            store.check(&r)?;
+            if video {
+                video::restore(guard, &r.key)?;
+            }
             store.finish(&mut r, true)?;
             Ok(Value::Null)
         }
@@ -356,9 +375,14 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
             )?;
             ensure(expected == revision, CHANGED)?;
             ensure(
-                changes
-                    .iter()
-                    .all(|(k, v)| group.fields().contains(&k.as_str()) && validate(k, v)),
+                changes.iter().all(|(k, v)| {
+                    group.fields().contains(&k.as_str())
+                        && if k == "POST_PROCESS.FILTER" {
+                            filters.contains(v)
+                        } else {
+                            validate(k, v)
+                        }
+                }),
                 INVALID,
             )?;
             if let Some(data) = import {
@@ -378,7 +402,15 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
                 )?;
                 changes.insert("LUT.CURVE".into(), install_curve(folder, &data)?);
             }
-            let (mut values, data) = edit(&bytes, group.fields(), &changes)?;
+            let fps = changes.get("VIDEO.FPS_CAP_MS").cloned();
+            let (mut values, data) = if video {
+                (
+                    Values::new(),
+                    video::complete(&bytes, group.fields(), &changes)?,
+                )
+            } else {
+                edit(&bytes, group.fields(), &changes)?
+            };
             values.extend(changes);
             if matches!(group, Group::Feedback)
                 && values.get("HEADER.ENABLED").is_some_and(|v| v == "1")
@@ -391,6 +423,13 @@ pub(super) fn run(group: Group, op: Operation, guard: &Store, game: &Path) -> Re
             ensure(closed()?, CHANGED)?;
             ensure(bytes != data, "These settings are already saved.")?;
             let mut r = store.apply(stamp, &data, file.into())?;
+            if let (Some(cap), Some(prior)) = (fps, paired) {
+                if let Err(error) = video::sync(guard, &prior, &cap, &r.key) {
+                    video::restore(guard, &r.key)?;
+                    store.finish(&mut r, true)?;
+                    return Err(error);
+                }
+            }
             store.finish(&mut r, false)?;
             Ok(Value::Null)
         }
