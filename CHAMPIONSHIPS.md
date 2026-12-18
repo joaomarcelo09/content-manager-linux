@@ -51,3 +51,15 @@ Reopen the official launcher and test offline Practice through Drive before tryi
 Use the official launcher to map steering and pedals before tuning force feedback. The controls page shows the saved input method and axis assignment status. Use Oversteer for supported Linux device settings. Start with low force and test away from a rated session.
 
 Settings writes require the game and official launcher closed. Each page backs up its own INI and edits only the selected fields. Reload discards unsaved changes. Restore backup applies only when the file still matches the saved edit. The LUT importer accepts up to 128 KiB of input|output points with strictly increasing inputs from zero to one and non-decreasing outputs in the unit interval. It saves a separate content-addressed curve. Restoring the INI does not delete the imported file.
+
+### Display and frame rate
+
+Open **Settings → Video** after closing the simulator and the official launcher. The frame limiter saves the frame interval and the launcher's slider together. Unlimited uses the launcher's Off position. A cap cannot guarantee a minimum frame rate.
+
+For native Steam and Gamescope, install the helper with `install -Dm755 scripts/cm_gamescope.py ~/.local/bin/cm-gamescope`. Use this Steam launch option for a 2560×1080 output, replacing the output size with your monitor resolution if different.
+
+```
+"$HOME/.local/bin/cm-gamescope" 2560x1080 %command%
+```
+
+The helper reads the game's video.ini on each launch, using the selected resolution, window mode, scaling, filter and optional virtual refresh rate. It retains Proton logging and the Steam launcher service. Fit preserves proportions, stretch fills the monitor and fill crops. Virtual refresh controls Gamescope's nested display. It does not change the physical monitor refresh rate. Return to the previous Steam launch options to disable the helper.
